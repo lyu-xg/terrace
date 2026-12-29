@@ -19,6 +19,7 @@ import (
 const federationPrefix = "/api/federation/v1/"
 
 type Federation struct {
+	cfg                    *config.Config
 	store                  *db.Database
 	identity               *federation.Identity
 	publicURL, displayName string
@@ -48,7 +49,7 @@ func NewFederation(cfg *config.Config, store *db.Database) (*Federation, error) 
 	if _, err = store.DiscardFederationPairing(""); err != nil {
 		return nil, err
 	}
-	return &Federation{store: store, identity: identity, publicURL: endpoint, displayName: cfg.FederationDisplayName,
+	return &Federation{cfg: cfg, store: store, identity: identity, publicURL: endpoint, displayName: cfg.FederationDisplayName,
 		allowPrivate: cfg.FederationAllowPrivateEndpoints, newClient: federation.NewClient}, nil
 }
 

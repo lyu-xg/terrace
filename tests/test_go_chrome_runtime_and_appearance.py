@@ -17,6 +17,36 @@ from tests import go_chrome_harness
 from tests.go_chrome_harness import solid_png
 
 
+class DisabledDriverTest(go_chrome_harness.GoChromeTest):
+    def configure_server_environment(self):
+        self.fixture_env.update(TERRACE_DISABLE_DRIVERS="CLAUDE", CLAUDE_BIN="/bin/sh")
+
+    async def test_disabled_driver_history(self):
+        created = self.new_project("History")
+        tid = created["coordinator"]["id"]
+        # Seed a pre-policy thread in this test server's temporary database.
+        with closing(sqlite3.connect(self.data / "projects.db")) as db, db:
+            db.execute("UPDATE threads SET driver='claude', model='old-model' WHERE id=?", (tid,))
+        self.seed_unread_transcript(tid, [("msg_old", "assistant", "Historical answer", [])])
+        await self.open(thread=tid)
+        await self.wait("q('#messages-container').textContent.includes('Historical answer')")
+        await self.click("#btn-runtime-picker")
+        await self.visible("#runtime-picker-tabs [data-driver=agy]")
+        await self.wait("!q('#runtime-picker-tabs [data-driver=claude]') && !/claude/i.test(q('#runtime-picker-hint').textContent)")
+        await self.click('#runtime-picker-models [data-model=""]')
+        await self.wait("q('#btn-runtime-picker').dataset.driver === 'agy'")
+        self.assertEqual(self.api("/api/threads/" + tid)["thread"]["driver"], "agy")
+        await self.open_project_page_popup(created["project"]["id"])
+        await self.click("#pp-tab-btn-settings")
+        await self.wait("q('#pp-coord-driver option[value=agy]') && !q('#pp-coord-driver option[value=claude]')")
+        await self.wait("![...q('#heartbeat-driver').options].some(o => o.value === 'claude')")
+        await self.click("#pp-tab-btn-capabilities")
+        await self.wait("q('.cap-drivers')?.children.length === 3 && !/claude/i.test(q('.cap-drivers').textContent)")
+        await self.close_project_page_popup()
+        await self.open_terrace_settings("usage")
+        await self.wait("q('#usage-quotas [data-driver=codex]') && !q('#usage-quotas [data-driver=claude]')")
+
+
 class GoChromeRuntimeAndAppearanceTest(go_chrome_harness.GoChromeTest):
     @go_chrome_harness.file_scope("host")
     async def test_project_capabilities(self):

@@ -60,6 +60,7 @@ func setup(t *testing.T, configure func(*config.Config), devStatic string) *fixt
 	orch := orchestrator.New(orchestrator.Options{
 		ApprovalCards: cfg.RequireSSO && len(cfg.TrustedProxies) > 0,
 		Store:         store, Worktrees: wm, Bus: bus, UnrestrictedAgents: cfg.UnrestrictedAgents, DefaultModelForDriver: cfg.DefaultModelForDriver,
+		IsDriverDisabled:    cfg.IsDriverDisabled,
 		ValidateModelEffort: cfg.IsValidModelEffort,
 		Drivers:             func(string) (model.AgentDriver, error) { return d, nil },
 		DataDirs: orchestrator.DataDirs{
@@ -3772,4 +3773,63 @@ func TestUsageHTTPHistoricalAccounting(t *testing.T) {
 			eq(t, e.ByModel[0].AvgTokensPerTurn, 46.0)
 		}
 	}
+}
+
+func TestDisabledDriverAPIsAndHistory(t *testing.T) {
+	t.Setenv("HOME", t.TempDir())
+	t.Setenv("CODEX_HOME", t.TempDir())
+	f := setup(t, func(c *config.Config) {
+		c.ClaudeBin = "/bin/sh"
+		c.DisabledDrivers = []string{"claude", "pi", "agy"}
+	}, "")
+	p := f.project("sample", f.cfg.WorkspaceScanRoot)
+	eq(t, p.Project.WorkerDriver, "codex")
+	projectPath := "/api/projects/" + p.Project.ID
+	for _, path := range []string{"/api/meta?refresh_models=1", "/api/config", "/api/chat/capabilities", "/api/chats", "/api/capabilities?project_id=" + p.Project.ID} {
+		raw := f.request("GET", path, nil, 200)
+		if bytes.Contains(raw, []byte("\"claude\"")) {
+			t.Fatalf("disabled driver in %s", path)
+		}
+		if path != "/api/chats" && !bytes.Contains(raw, []byte("\"codex\"")) {
+			t.Fatalf("enabled driver missing from %s", path)
+		}
+	}
+	f.request("POST", "/api/projects", response{"name": "no", "workspace_path": f.cfg.WorkspaceScanRoot, "coordinator_driver": "claude"}, 400)
+	f.request("PATCH", projectPath, response{"worker_driver": "claude"}, 400)
+	f.request("PATCH", projectPath, response{"worker_fallback": model.FallbackPolicy{Enabled: true, Runtimes: []model.Runtime{{Driver: "claude"}}}}, 400)
+	f.request("PUT", runtimeRoute, response{"driver": "claude", "role": "worker", "model": "", "effort": "", "set_default": true}, 400)
+	f.request("POST", "/api/chats", response{"driver": "claude"}, 400)
+	chat, err := f.store.CreateChatThread(model.ChatThread{Driver: "claude"})
+	must(t, err)
+	chatPath := "/api/chats/" + chat.ID
+	f.request("GET", chatPath+"/export", nil, 200)
+	f.request("POST", chatPath+"/messages", response{"content": "hello"}, 400)
+	f.request("PATCH", chatPath, response{"driver": "claude"}, 400)
+	f.request("PATCH", chatPath, response{"driver": "codex"}, 200)
+
+	worker, err := f.store.CreateThread(model.Thread{ProjectID: p.Project.ID, Role: "worker", Driver: "claude", Model: "example", Title: "history", WorkspaceMode: "shared", Workdir: f.cfg.WorkspaceScanRoot})
+	must(t, err)
+	_, err = f.store.CreateMessage(model.Message{ThreadID: worker.ID, Role: "assistant", Content: "historical answer", Status: "done", AuthorLabel: "claude:example", Usage: map[string]any{"usage_scope": "turn", "input_tokens": 7}}, nil)
+	must(t, err)
+	base := "/api/threads/" + worker.ID
+	for _, path := range []string{"", "/messages", "/export"} {
+		if !bytes.Contains(f.request("GET", base+path, nil, 200), []byte("historical answer")) {
+			t.Fatalf("missing history on %s", path)
+		}
+	}
+	f.request("GET", base+"/diff", nil, 200)
+	var report struct {
+		Ledger usage.Ledger
+		Quotas []usage.Quota
+	}
+	must(t, json.Unmarshal(f.request("GET", "/api/usage?window=all&refresh_quota=1", nil, 200), &report))
+	if len(report.Quotas) != 1 || report.Quotas[0].Driver != "codex" || len(report.Ledger.ByDriver) != 1 || report.Ledger.ByDriver[0].Driver != "claude" || report.Ledger.Totals.InputTokens != 7 {
+		t.Fatalf("usage: %+v", report)
+	}
+	if !bytes.Contains(f.request("POST", base+"/messages", response{"content": "test"}, 400), []byte("unavailable")) {
+		t.Fatal("missing unavailable error")
+	}
+	f.request("PATCH", base, response{"driver": "claude"}, 400)
+	f.request("POST", base+"/resolve", response{}, 200)
+	f.request("PATCH", base, response{"driver": "codex"}, 200)
 }

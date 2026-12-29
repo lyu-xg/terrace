@@ -14,7 +14,6 @@ import { renderChatHeader } from "./chat-header.js";
 import { clearProjectThreadPreferences, resetProjectSwitchUi } from "./data.js";
 import { forgetThread } from "./navigation.js";
 import { renderPendingAttachments } from "./send.js";
-import { metaLoaded } from "./boot.js";
 
   let bootSnapshotSaveTimer = null;
 
@@ -292,48 +291,6 @@ import { metaLoaded } from "./boot.js";
     };
   }
 
-  function sanitizeBootSnapshotCatalog(catalog) {
-    if (!catalog || !Array.isArray(catalog.drivers)) return null;
-    const drivers = [];
-    for (const d of catalog.drivers) {
-      if (!d || typeof d.id !== "string" || !d.id) continue;
-      const models = Array.isArray(d.models)
-        ? d.models
-            .filter((m) => m && typeof m.id === "string")
-            .map((m) => {
-              const entry = { id: m.id, label: typeof m.label === "string" ? m.label : m.id };
-              if (Array.isArray(m.efforts) && m.efforts.length) {
-                entry.efforts = m.efforts.filter((e) => typeof e === "string");
-              }
-              if (typeof m.default_effort === "string" && m.default_effort) {
-                entry.default_effort = m.default_effort;
-              }
-              if (m.effort_models && typeof m.effort_models === "object") {
-                const em = {};
-                for (const [k, v] of Object.entries(m.effort_models)) {
-                  if (typeof v === "string") em[k] = v;
-                }
-                if (Object.keys(em).length) entry.effort_models = em;
-              }
-              return entry;
-            })
-        : [];
-      const driver = {
-        id: d.id,
-        label: typeof d.label === "string" ? d.label : d.id,
-        available: d.available !== false,
-        models,
-      };
-      if (Array.isArray(d.efforts) && d.efforts.length) {
-        driver.efforts = d.efforts.filter((e) => typeof e === "string");
-      }
-      drivers.push(driver);
-    }
-    if (!drivers.length) return null;
-    const defaults = catalog.defaults && typeof catalog.defaults === "object" ? { ...catalog.defaults } : {};
-    return { drivers, defaults };
-  }
-
   function buildBootSnapshot(input) {
     if (!input || !Array.isArray(input.projects) || !input.projects.length) return null;
     const projects = [];
@@ -375,7 +332,6 @@ import { metaLoaded } from "./boot.js";
       activeThreadId,
       activeWorkerId: workerCandidate ? workerCandidate.id : null,
       threads,
-      catalog: sanitizeBootSnapshotCatalog(input.catalog),
     };
   }
 
@@ -391,12 +347,8 @@ import { metaLoaded } from "./boot.js";
     let json = fits(base);
     if (json) return json;
 
-    // 1. Drop optional catalog summary first.
-    const slim = { ...base, catalog: null };
-    json = fits(slim);
-    if (json) return json;
-
-    // 2. Trim threads while keeping activeThreadId, activeWorkerId, and coordinator.
+    // Trim threads while keeping activeThreadId, activeWorkerId, and coordinator.
+    const slim = { ...base };
     const keepIds = new Set([slim.activeThreadId, slim.activeWorkerId].filter(Boolean));
     const active = slim.threads.find((thread) => thread.id === slim.activeThreadId);
     const coord = ownerCoordinator(active, slim.threads);
@@ -418,7 +370,7 @@ import { metaLoaded } from "./boot.js";
     json = fits(slim);
     if (json) return json;
 
-    // 3. Trim non-active projects while preserving order and activeProjectId.
+    // Trim non-active projects while preserving order and activeProjectId.
     const activeProj = slim.projects.find((p) => p.id === slim.activeProjectId);
     const otherProjects = slim.projects.filter((p) => p.id !== slim.activeProjectId);
     const rankedProjects = activeProj ? [activeProj, ...otherProjects] : otherProjects;
@@ -548,7 +500,6 @@ import { metaLoaded } from "./boot.js";
       activeThreadId: state.activeThreadId,
       activeWorkerId: hasSplitView() ? conversationPanes.worker?.activeThreadId || null : null,
       threads: state.threads,
-      catalog: metaLoaded ? state.catalog : null,
     });
     if (!json) {
       writeLocal(BOOT_SNAPSHOT_KEY, null);

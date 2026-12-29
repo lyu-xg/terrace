@@ -7,6 +7,7 @@ import (
 	"os/exec"
 	"os/user"
 	"path/filepath"
+	"slices"
 	"strings"
 	"sync"
 )
@@ -40,10 +41,11 @@ type Config struct {
 	FederationDisplayName           string
 	FederationAllowPrivateEndpoints bool
 
-	AgyBin    string
-	CodexBin  string
-	ClaudeBin string
-	PiBin     string
+	DisabledDrivers []string
+	AgyBin          string
+	CodexBin        string
+	ClaudeBin       string
+	PiBin           string
 
 	catalogOnce sync.Once
 	catalog     *CatalogService
@@ -51,6 +53,13 @@ type Config struct {
 
 // Load reads the current environment. Directory creation is left to EnsureDataDirs.
 func Load() *Config {
+	cfg := LoadSettings()
+	cfg.ResolveDriverBinaries(catalogDriverOrder)
+	return cfg
+}
+
+// LoadSettings defers executable discovery until serve has applied CLI exclusions.
+func LoadSettings() *Config {
 	home := userHomeDir()
 
 	dataDir := terraceEnv("DATA_DIR", "")
@@ -96,10 +105,9 @@ func Load() *Config {
 		FederationPublicURL:             strings.TrimSpace(terraceEnv("FEDERATION_PUBLIC_URL", "")),
 		FederationDisplayName:           strings.TrimSpace(terraceEnv("FEDERATION_DISPLAY_NAME", "")),
 		FederationAllowPrivateEndpoints: envBool("FEDERATION_ALLOW_PRIVATE_ENDPOINTS"),
-		AgyBin:                          resolveCLI(home, "AGY_BIN", "agy"),
-		CodexBin:                        resolveCLI(home, "CODEX_BIN", "codex"),
-		ClaudeBin:                       resolveCLI(home, "CLAUDE_BIN", "claude"),
-		PiBin:                           resolveCLI(home, "PI_BIN", "pi"),
+	}
+	if raw := os.Getenv("TERRACE_DISABLE_DRIVERS"); raw != "" {
+		cfg.DisableDrivers(raw)
 	}
 	for _, proxy := range strings.Split(terraceEnv("TRUSTED_PROXIES", ""), ",") {
 		if proxy = strings.TrimSpace(proxy); proxy != "" {
@@ -108,6 +116,55 @@ func Load() *Config {
 	}
 	cfg.setDataDir(dataDir, home)
 	return cfg
+}
+
+// DisableDrivers retains invalid entries (including empty elements) for
+// startup validation, preserving the order of the first occurrence.
+func (cfg *Config) DisableDrivers(raw string) {
+	for _, name := range strings.Split(raw, ",") {
+		name = strings.ToLower(strings.TrimSpace(name))
+		if !slices.Contains(cfg.DisabledDrivers, name) {
+			cfg.DisabledDrivers = append(cfg.DisabledDrivers, name)
+		}
+	}
+}
+
+func (cfg *Config) ValidateDisabledDrivers() error {
+	for _, name := range cfg.DisabledDrivers {
+		if !slices.Contains(catalogDriverOrder, name) {
+			return fmt.Errorf("invalid disabled driver %q (expected one of %s)", name, strings.Join(catalogDriverOrder, ", "))
+		}
+	}
+	return nil
+}
+
+func (cfg *Config) IsDriverDisabled(driver string) bool {
+	return cfg != nil && slices.Contains(cfg.DisabledDrivers, strings.ToLower(strings.TrimSpace(driver)))
+}
+
+func (cfg *Config) EnabledDriverOrder() []string {
+	return slices.DeleteFunc(CatalogDriverOrder(), cfg.IsDriverDisabled)
+}
+
+// ResolveDriverBinaries looks up only the requested enabled CLIs. Detached
+// supervisors need just the driver selected by the serving process.
+func (cfg *Config) ResolveDriverBinaries(names []string) {
+	home := userHomeDir()
+	for _, name := range names {
+		if cfg.IsDriverDisabled(name) {
+			continue
+		}
+		switch name {
+		case "agy":
+			cfg.AgyBin = resolveCLI(home, "AGY_BIN", name)
+		case "codex":
+			cfg.CodexBin = resolveCLI(home, "CODEX_BIN", name)
+		case "claude":
+			cfg.ClaudeBin = resolveCLI(home, "CLAUDE_BIN", name)
+		case "pi":
+			cfg.PiBin = resolveCLI(home, "PI_BIN", name)
+		}
+	}
 }
 
 // SetDataDir updates all paths derived from the runtime data directory.

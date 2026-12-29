@@ -12,7 +12,7 @@ function runtimeDrivers(thread) {
   if (isChatThread(thread)) return chatModeDrivers();
   if (!thread?.bridge_id) return state.catalog?.drivers || [];
   const caps = bridgeById(thread.bridge_id)?.capabilities;
-  return (caps?.drivers || []).map(d => ({
+  return (caps?.drivers || []).filter(d => state.catalog.drivers.some(local => local.id === d.name)).map(d => ({
     id: d.name, label: d.name, available: d.logged_in, efforts: d.efforts || [],
     models: [{ id: "", label: tr("usage.defaultModel") },
       ...(d.models || []).filter(Boolean).map(id => ({ id, label: id }))],

@@ -16,6 +16,10 @@ import (
 func (s *Server) chatCapabilities() map[string]chatsandbox.Capability {
 	caps := chatsandbox.Capabilities()
 	for name := range caps {
+		if s.cfg.IsDriverDisabled(name) {
+			delete(caps, name)
+			continue
+		}
 		if !s.cfg.IsDriverAvailable(name) {
 			caps[name] = chatsandbox.Capability{Reason: "Local CLI is not installed"}
 		}

@@ -2,6 +2,7 @@ package mcp
 
 import (
 	"maps"
+	"slices"
 
 	"github.com/lyu-xg/terrace/internal/model"
 )
@@ -182,7 +183,7 @@ var coordinatorTools = []toolDefinition{
 		"mode":   {Type: "string", Enum: []string{"read_only"}, Default: "read_only"},
 		"repo":   {Type: "string"}, "subdir": {Type: "string"}, "base_sha": {Type: "string", Description: "If set, must match shared HEAD."},
 		"blind":                    {Type: "boolean", Default: false, Description: "Shuffle candidates and mask runtimes until the user reveals them."},
-		"strict_sandbox":           {Type: "boolean", Default: false, Description: "Require hard read-only enforcement. Excludes cooperative agy plan mode."},
+		"strict_sandbox":           {Type: "boolean", Default: false, Description: "Require hard read-only enforcement. Excludes cooperative plan mode."},
 		"require_diverse_families": {Type: "boolean", Default: false},
 		"candidates": {Type: "array", MinItems: 2, MaxItems: 4, Items: &toolProperty{Type: "object", Required: []string{"driver", "model"}, Properties: map[string]toolProperty{
 			"driver": {Type: "string"}, "model": {Type: "string"}, "effort": {Type: "string"}, "bridge": {Type: "string", Description: "Bridge ID or name, local, or omit for project default. Use local for pinned Git comparisons."},
@@ -201,7 +202,7 @@ var coordinatorTools = []toolDefinition{
 			"repo":           {Type: "string", Description: "Project repository ID or name. Omit to use the project default."},
 			"subdir":         {Type: "string", Description: "Optional existing directory relative to the selected checkout, for example apps/web."},
 			"base_sha":       {Type: "string", Description: "Full 40- or 64-digit Git commit ID for the worktree start. base_branch remains the integration target."},
-			"access_mode":    {Type: "string", Enum: []string{"write", "read_only"}, Default: "write", Description: "Use read_only for reviews, research and planning. agy uses cooperative plan mode."},
+			"access_mode":    {Type: "string", Enum: []string{"write", "read_only"}, Default: "write", Description: "Use read_only for reviews, research and planning. See list_worker_runtimes for sandbox enforcement."},
 			"pin_runtime":    {Type: "boolean", Default: false, Description: "Fail on quota limits instead of switching runtimes."},
 			"base_branch":    {Type: "string", Description: "Optional local Git base branch for worktree mode."},
 			"workspace_mode": {Type: "string", Description: "Use 'worktree' for isolated Git edits or 'shared' for the existing directory. Runner bridges always use 'shared' on the device. Omit base_sha and base_branch for runners.", Enum: []string{"worktree", "shared"}, Default: "worktree"},
@@ -368,6 +369,28 @@ func ReadOnlyWorkerTool(name string) bool {
 	return ExplainTool(name) || name == "update_plan" || name == "report_to_coordinator" || name == "list_sibling_threads"
 }
 
+// Driver schemas are shared templates, including the writer/reviewer maps.
+// Copy each branch before specializing it for the authenticated project.
+func withDriverChoices(props map[string]toolProperty, choices []string) map[string]toolProperty {
+	out := maps.Clone(props)
+	for key, prop := range out {
+		if key == "driver" {
+			prop.Enum = slices.Clone(choices)
+			if len(choices) == 0 {
+				prop.Description = "No worker drivers could be confirmed available for this operation."
+			}
+		}
+		if prop.Items != nil {
+			item := *prop.Items
+			item.Properties = withDriverChoices(item.Properties, choices)
+			prop.Items = &item
+		}
+		prop.Properties = withDriverChoices(prop.Properties, choices)
+		out[key] = prop
+	}
+	return out
+}
+
 func (env bridgeEnv) toolsForRole() []toolDefinition {
 	if env.role == "chat" {
 		return nil
@@ -378,16 +401,16 @@ func (env bridgeEnv) toolsForRole() []toolDefinition {
 	}
 	tools := make([]toolDefinition, 0, len(roleTools)+len(sharedTools))
 	tools = append(tools, roleTools...)
-	for i := range tools {
-		if tools[i].Name == "spawn_worker_thread" {
-			props := maps.Clone(tools[i].InputSchema.Properties)
-			driver := props["driver"]
-			driver.Enum = env.workerDrivers()
-			if len(driver.Enum) == 0 {
-				driver.Description = "No worker drivers could be confirmed available on this instance."
+	if env.role == "coordinator" {
+		workers, local := env.workerDrivers(), env.localWorkerDrivers()
+		for i := range tools {
+			schema := &tools[i].InputSchema
+			switch tools[i].Name {
+			case "spawn_worker_thread", "compare_workers":
+				schema.Properties = withDriverChoices(schema.Properties, workers)
+			case "create_project_task":
+				schema.Properties = withDriverChoices(schema.Properties, local)
 			}
-			props["driver"] = driver
-			tools[i].InputSchema.Properties = props
 		}
 	}
 	return append(tools, sharedTools...)

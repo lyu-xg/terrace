@@ -365,7 +365,7 @@ func (o *Orchestrator) recoverPeerDeliveriesLocked() error {
 		if o.standalone {
 			continue
 		} // leave unrelated queued work for its owner
-		if err := o.wakePeerLocked(t); err != nil {
+		if err := o.wakePeerLocked(t); err != nil && !errors.Is(err, ErrDriverUnavailable) {
 			return err
 		}
 	}

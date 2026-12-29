@@ -32,6 +32,9 @@ func (s *Server) updateAllProjectsRuntime(w http.ResponseWriter, r *http.Request
 	if (runtime.Role != "coordinator" && runtime.Role != "worker") || runtime.Driver == "" || body.Model == nil || body.Effort == nil {
 		return nil, badRequest("Select a role, driver, model and effort")
 	}
+	if s.cfg.IsDriverDisabled(runtime.Driver) {
+		return nil, orchestrator.ErrDriverUnavailable
+	}
 	runtime.Model = strings.TrimSpace(*body.Model)
 	runtime.Effort = strings.ToLower(strings.TrimSpace(*body.Effort))
 	// The picker also offers the current saved model even when a CLI no

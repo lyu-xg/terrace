@@ -55,6 +55,7 @@ type Options struct {
 	CachedDrivers         func() []config.DriverOption
 	ListedModels          func(string) []config.ModelOption
 	ValidateWorkerModel   func(driver, model string) error
+	IsDriverDisabled      func(string) bool
 	IsDriverAvailable     func(name string) bool
 	DefaultModelForDriver func(driver string) string
 	ResolveDriver         func(requested string) (driver, model string)
@@ -112,6 +113,7 @@ type Orchestrator struct {
 	cachedDrivers         func() []config.DriverOption
 	listedModels          func(string) []config.ModelOption
 	validateWorkerModel   func(driver, model string) error
+	isDriverDisabled      func(string) bool
 	isDriverAvailable     func(string) bool
 	defaultModelForDriver func(string) string
 	resolveDriver         func(string) (string, string)
@@ -253,7 +255,10 @@ func New(options Options) *Orchestrator {
 		shutdownCtx: shutdownCtx, cancelShutdown: cancelShutdown, shutdown: shutdownCtx.Done(),
 		standalone: options.Standalone,
 		store:      options.Store, worktrees: options.Worktrees, bus: options.Bus,
-		drivers: options.Drivers, isDriverAvailable: options.IsDriverAvailable, defaultModelForDriver: options.DefaultModelForDriver,
+		isDriverDisabled:      options.IsDriverDisabled,
+		drivers:               options.Drivers,
+		isDriverAvailable:     options.IsDriverAvailable,
+		defaultModelForDriver: options.DefaultModelForDriver,
 		cachedDrivers:         options.CachedDrivers,
 		listedModels:          options.ListedModels,
 		validateWorkerModel:   options.ValidateWorkerModel,
@@ -275,15 +280,18 @@ func New(options Options) *Orchestrator {
 	o.reviews = make(map[string]*gitReview)
 	o.hub = mcp.NewHubServer(o.dirs.HubSockPath, o.tokens, o.DispatchMCPTool)
 	o.hub.AvailableDrivers = o.workerDriverChoices
+	o.hub.LocalAvailableDrivers = o.availableDrivers
 	return o
 }
 
+func (o *Orchestrator) driverDisabled(name string) bool {
+	return o.isDriverDisabled != nil && o.isDriverDisabled(name)
+}
+
 func (o *Orchestrator) availableDrivers() []string {
-	drivers := config.CatalogDriverOrder()
-	if o.isDriverAvailable != nil {
-		drivers = slices.DeleteFunc(drivers, func(name string) bool { return !o.isDriverAvailable(name) })
-	}
-	return drivers
+	return slices.DeleteFunc(config.CatalogDriverOrder(), func(name string) bool {
+		return o.driverDisabled(name) || o.isDriverAvailable != nil && !o.isDriverAvailable(name)
+	})
 }
 
 // SetHeadlessPersona configures headless invisible-thread persona prompting on the Coordinator.

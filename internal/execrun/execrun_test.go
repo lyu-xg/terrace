@@ -772,3 +772,17 @@ func TestCoordinatorErrorReturnsNonZeroError(t *testing.T) {
 		t.Fatalf("text mode should not write error prose to stdout, got: %q", stdout.String())
 	}
 }
+
+func TestDisabledDriverExec(t *testing.T) {
+	for _, opts := range []Options{
+		{Driver: "CLAUDE", Config: &config.Config{DisabledDrivers: []string{"claude"}}},
+		{WorkerDriver: "claude", Config: &config.Config{DisabledDrivers: []string{"claude"}}},
+		{Config: &config.Config{DisabledDrivers: []string{"unknown"}}},
+	} {
+		opts.Prompt = "hello"
+		opts.Cwd = t.TempDir() + "/missing"
+		if _, err := Run(t.Context(), opts); err == nil || !strings.Contains(err.Error(), "disabled") {
+			t.Fatalf("expected rejection before preparing workspace, got %v", err)
+		}
+	}
+}

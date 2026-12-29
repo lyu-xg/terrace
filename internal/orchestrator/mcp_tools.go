@@ -1497,6 +1497,9 @@ func (o *Orchestrator) prepareWorker(project *model.Project, repo *model.Project
 		driver, workerModel = o.workerDriverAndModel(project, driver, selectedModel)
 	}
 	// The CLI may have disappeared since tools/list, including the project default.
+	if o.driverDisabled(driver) {
+		return nil, fmt.Errorf("%w: %q is disabled", ErrDriverUnavailable, driver)
+	}
 	if remote == nil && o.isDriverAvailable != nil && !o.isDriverAvailable(driver) {
 		available := strings.Join(o.availableDrivers(), ", ")
 		if available == "" {

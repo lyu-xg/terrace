@@ -21,6 +21,16 @@ func (s *Server) bridgeActor(r *http.Request) (model.ApprovalActor, error) {
 	}
 	return actor, err
 }
+func (s *Server) filterBridgeDrivers(b *model.AgentBridge) {
+	drivers := make([]model.BridgeDriverCapability, 0, len(b.Capabilities.Drivers))
+	for _, d := range b.Capabilities.Drivers {
+		if !s.cfg.IsDriverDisabled(d.Name) {
+			drivers = append(drivers, d)
+		}
+	}
+	b.Capabilities.Drivers = drivers
+}
+
 func (s *Server) lookupBridge(id string) (*model.AgentBridge, error) {
 	store, ok := s.store.(bridgeAdmin)
 	if !ok {
@@ -29,6 +39,9 @@ func (s *Server) lookupBridge(id string) (*model.AgentBridge, error) {
 	b, err := store.GetBridge(id)
 	if err == nil && b == nil {
 		return nil, notFound("Bridge not found")
+	}
+	if b != nil {
+		s.filterBridgeDrivers(b)
 	}
 	return b, err
 }
@@ -66,6 +79,9 @@ func (s *Server) bridgeRoutes(mux *http.ServeMux, operator bool) {
 	}
 	register("GET", "/bridges", func(_ http.ResponseWriter, _ *http.Request, d bridgeAdmin, _ string) (any, error) {
 		list, err := d.ListBridges()
+		for i := range list {
+			s.filterBridgeDrivers(&list[i])
+		}
 		return response{"bridges": list}, err
 	})
 	register("POST", "/bridges/pairings", func(w http.ResponseWriter, r *http.Request, _ bridgeAdmin, actor string) (any, error) {

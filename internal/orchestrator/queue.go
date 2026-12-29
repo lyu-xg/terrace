@@ -1,6 +1,7 @@
 package orchestrator
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"fmt"
@@ -85,6 +86,9 @@ func (o *Orchestrator) submit(ctx context.Context, threadID string, input turnIn
 	}
 	if err == nil {
 		err = o.workerAssignmentErrorLocked(thread, input.assignmentCoordinatorID)
+	}
+	if err == nil && o.driverDisabled(cmp.Or(input.driver, thread.Driver)) {
+		err = ErrDriverUnavailable
 	}
 	if err == nil && thread.WorktreeCleaned {
 		err = ErrWorktreeCleaned

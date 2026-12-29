@@ -66,6 +66,7 @@ type Quota struct {
 }
 
 type QuotaOptions struct {
+	DisabledDrivers    []string
 	TempDir            string
 	ClaudeBin          string
 	AgyBin             string
@@ -179,17 +180,20 @@ func (r *QuotaReader) snapshots(ctx context.Context, probeMode cacheMode) []Quot
 		{claudeSlot, "claude", &r.claude, time.Minute, 2 * time.Second, claudeMode, r.readClaude},
 		{codexSlot, "codex", &r.codex, time.Minute, 2 * time.Second, codexMode, r.readCodex},
 	}
-	total := piSlot + 1
-	kimi, deepSeek := configuredPiProviders(r.options.PiAgentDir)
+	disabled := func(id string) bool { return slices.Contains(r.options.DisabledDrivers, id) }
+	readers = slices.DeleteFunc(readers, func(spec readerSpec) bool { return disabled(spec.driver) })
+	var kimi, deepSeek bool
+	if !disabled("pi") {
+		kimi, deepSeek = configuredPiProviders(r.options.PiAgentDir)
+	}
 	if kimi {
 		readers = append(readers, readerSpec{piSlot, "pi", &r.kimi, 5 * time.Minute, r.options.PiTimeout, probeMode, r.readKimi})
 	}
 	if deepSeek {
 		readers = append(readers, readerSpec{deepSeekSlot, "pi", &r.deepSeek, 5 * time.Minute, r.options.PiTimeout, probeMode, r.readDeepSeek})
 	}
-	if config.IsExecutable(r.options.AgyBin) || r.agy.hasCachedSnapshot() {
+	if !disabled("agy") && (config.IsExecutable(r.options.AgyBin) || r.agy.hasCachedSnapshot()) {
 		readers = append(readers, readerSpec{agySlot, "agy", &r.agy, 5 * time.Minute, r.options.AgyTimeout, probeMode, r.readAgy})
-		total = agySlot + 1
 	}
 	results := make(chan result, len(readers))
 	for _, reader := range readers {
@@ -218,8 +222,10 @@ func (r *QuotaReader) snapshots(ctx context.Context, probeMode cacheMode) []Quot
 		item := <-results
 		quotas[item.index] = item.quota
 	}
-	quotas[piSlot] = combinePi(quotas[piSlot], quotas[deepSeekSlot])
-	return quotas[:total:total]
+	if !disabled("pi") {
+		quotas[piSlot] = combinePi(quotas[piSlot], quotas[deepSeekSlot])
+	}
+	return slices.DeleteFunc(quotas[:deepSeekSlot], func(q Quota) bool { return q.Driver == "" })
 }
 
 func resetPassed(q Quota, now time.Time) bool {

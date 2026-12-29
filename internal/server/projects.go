@@ -182,6 +182,9 @@ func (s *Server) validateFallback(body projectInput) error {
 			r.Driver = strings.TrimSpace(r.Driver)
 			r.Model = strings.TrimSpace(r.Model)
 			r.Effort = strings.ToLower(strings.TrimSpace(r.Effort))
+			if s.cfg.IsDriverDisabled(r.Driver) {
+				return orchestrator.ErrDriverUnavailable
+			}
 			switch r.Driver {
 			case "codex", "claude", "pi", "agy":
 			default:

@@ -151,9 +151,7 @@ import "./tasks-view.js";
     state.bootSnapshotUser = snapshot.user || "";
     state.bootSnapshotProjectId = decision.projectId;
     state.projects = snapshot.projects.map((p) => ({ ...p }));
-    if (snapshot.catalog && !metaLoaded) {
-      state.catalog = snapshot.catalog;
-    }
+    // Driver policy may have changed since the last visit. Wait for live metadata.
     if (snapshot.user && !metaLoaded) {
       state.user = snapshot.user;
       const userEl = $("user-label");

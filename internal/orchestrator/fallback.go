@@ -105,6 +105,9 @@ func (o *Orchestrator) alternative(primary model.Runtime, p model.FallbackPolicy
 		}
 	}
 	for _, r := range candidates {
+		if o.driverDisabled(r.Driver) {
+			continue
+		}
 		if d, err := o.drivers(r.Driver); err != nil || d == nil {
 			continue
 		}

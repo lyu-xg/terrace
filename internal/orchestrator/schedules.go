@@ -90,7 +90,7 @@ func (o *Orchestrator) scanSchedules(ctx context.Context, p string) {
 }
 
 func (o *Orchestrator) SaveSchedule(p, id string, rev int, c model.ScheduleConfig) (*model.Schedule, error) {
-	if !c.Valid() {
+	if !c.Valid() || o.driverDisabled(c.Driver) {
 		return nil, model.ErrScheduleInvalid
 	}
 	s, err := o.schedules().SaveSchedule(p, id, rev, c, o.guardTime())
@@ -238,7 +238,7 @@ func (o *Orchestrator) recoverSchedules() {
 }
 
 func (o *Orchestrator) heartbeatRuntime(s model.Schedule) error {
-	if driverReadOnlyHardness(s.Driver) != "strict" || o.drivers == nil {
+	if o.driverDisabled(s.Driver) || driverReadOnlyHardness(s.Driver) != "strict" || o.drivers == nil {
 		return ErrDriverUnavailable
 	}
 	if o.cachedDrivers != nil {

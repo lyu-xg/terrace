@@ -254,6 +254,10 @@ Use `--driver`, `--model`, and `--effort` to override the runtime for a run. Use
 
 Thin-client mode requires `--project` and a dedicated, private server with SSO disabled. Set the server address with `--server` or `TERRACE_SERVER`. Configure server-owned options such as the data directory, persona mode, file scope, and unrestricted execution on `terrace serve`. Run `terrace exec --help` for the full flag list.
 
+### Disable drivers
+
+Set `TERRACE_DISABLE_DRIVERS=claude,pi` for the server or standalone `terrace exec`. The repeatable `terrace serve --disable-driver` flag adds to that list and also accepts comma-separated IDs (`claude`, `codex`, `pi`, `agy`). Unknown IDs prevent startup. Exclusions apply to local and bridged workers, runtime choices and quota checks. Models served by other drivers remain available. Existing transcripts and usage history stay readable. Select an enabled driver before starting another turn.
+
 ## Local state and file access
 
 Terrace stores SQLite, Memory, the Library, project Notes, uploads, and worktrees under `$XDG_DATA_HOME/terrace` or `~/.local/share/terrace` by default. Set `TERRACE_DATA_DIR` (or use `--data-dir`) to choose another location. The bundled SQLite driver includes FTS5. Install `pdftotext` if you want PDF text extraction.

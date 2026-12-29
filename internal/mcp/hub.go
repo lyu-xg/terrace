@@ -42,8 +42,10 @@ type ToolHandler func(ctx context.Context, id Identity, tool string, args map[st
 // HubServer accepts capability-authenticated tool calls on a private Unix socket.
 type HubServer struct {
 	// AvailableDrivers supplies live worker choices for Coordinator discovery.
-	// Set it before Start. A nil callback preserves the full catalog.
-	AvailableDrivers func(projectID string) []string
+	// LocalAvailableDrivers excludes bridge-only drivers for project tasks.
+	// Set both before Start. Omitting both preserves the standalone catalog.
+	AvailableDrivers      func(projectID string) []string
+	LocalAvailableDrivers func() []string
 
 	path    string
 	tokens  *TokenRegistry
@@ -255,6 +257,7 @@ func (h *HubServer) DispatchForBridge(ctx context.Context, bridgeID string, line
 		Tool              json.RawMessage `json:"tool"`
 		Args              json.RawMessage `json:"args"`
 		ListWorkerDrivers bool            `json:"list_worker_drivers"`
+		LocalOnly         bool            `json:"local_only"`
 	}
 	if err := json.Unmarshal(line, &req); err != nil {
 		return hubError("invalid MCP hub request")
@@ -275,6 +278,15 @@ func (h *HubServer) DispatchForBridge(ctx context.Context, bridgeID string, line
 	if req.ListWorkerDrivers {
 		if id.Role != "coordinator" {
 			return hubError("Only the Coordinator can list worker drivers.")
+		}
+		if req.LocalOnly {
+			if h.LocalAvailableDrivers != nil {
+				return h.LocalAvailableDrivers()
+			}
+			if h.AvailableDrivers != nil {
+				// A combined inventory cannot establish local availability.
+				return []string{}
+			}
 		}
 		if h.AvailableDrivers == nil {
 			return config.CatalogDriverOrder()

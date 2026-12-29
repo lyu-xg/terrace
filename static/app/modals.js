@@ -4,6 +4,7 @@ import { resetNewWorkspacePanel } from "./project-settings.js";
 import { preview } from "./boot.js";
 import { onCloseTasksModal } from "./tasks-view.js";
 import { cancelCapabilities } from "./capabilities.js";
+import { syncWebPushPresence } from "./push.js";
 
 
   // -------------------------------------------------------------------------
@@ -15,6 +16,7 @@ import { cancelCapabilities } from "./capabilities.js";
       shared.projectPageOpenPending = false;
     }
     $(id).classList.remove("hidden");
+    if (id === "project-page") syncWebPushPresence();
   }
   function closeModal(id, options = {}) {
     if (id === "modal-file-preview" && !preview.canDiscardFileDraft()) return false;
@@ -24,6 +26,7 @@ import { cancelCapabilities } from "./capabilities.js";
       shared.projectPageOpenSeq++;
       shared.projectPageOpenPending = false;
       state.projectPageOpen = false;
+      syncWebPushPresence();
       const returnFocus = shared.projectPageReturnFocus;
       shared.projectPageReturnFocus = null;
       if (options.restoreFocus !== false) {

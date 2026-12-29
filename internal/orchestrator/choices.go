@@ -63,7 +63,7 @@ func (o *Orchestrator) askUser(ctx context.Context, id mcp.Identity, args map[st
 	o.publishChoice(req)
 	o.publishThreadWithRunningStateLocked(fresh)
 	return map[string]any{"status": "pending", "request_id": req.ID, "choice": req.Choice,
-		"instruction": "End this turn briefly without repeating all options unless context requires it. Wait for the user's selection or reply."}, nil
+		"instruction": "End this turn briefly without repeating the options. Wait for the user's selection or reply."}, nil
 }
 
 func (o *Orchestrator) publishChoice(req *model.ThreadRequest) {

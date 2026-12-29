@@ -229,12 +229,14 @@ func TestPendingAsksAndNotificationRows(t *testing.T) {
 		byThread[ask.ThreadID] = ask
 	}
 	question := byThread[worker.ID]
+	equal(t, question.HasChoices, false)
 	equal(t, question.Settled, false)
 	equal(t, question.Ask, "Status: still checking.")
 	equal(t, question.ThreadTitle, "Example worker")
 	equal(t, question.ProjectName, project.Name)
 	equal(t, question.Kind, "clarification")
 	ask := byThread[coordinator.ID]
+	equal(t, ask.HasChoices, false)
 	equal(t, ask.Settled, true)
 	equal(t, ask.Ask, "May I send the example update (one message)?")
 	equal(t, ask.RequestID, approval.ID)

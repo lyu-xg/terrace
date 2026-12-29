@@ -245,6 +245,26 @@ func TestWorkerContextUsesListWorkerThreadsHint(t *testing.T) {
 	}
 }
 
+func TestPromptChoiceGuidance(t *testing.T) {
+	o, store, _ := testOrchestrator(t, nil)
+	for _, headless := range []bool{false, true} {
+		o.SetHeadlessPersona(headless, "")
+		got, err := o.BuildSystemContext(store.project, store.threads[testCoord])
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, want := range []string{
+			"Prefer `ask_user` cards for 2–6", "nontrivial two-way decisions", "Avoid numbered lists",
+			"first and mark it `recommended: true`", "End the turn briefly and wait",
+			"plain text only for free-form input", "Approvals require `request_approval`, never `ask_user`",
+		} {
+			if !strings.Contains(got, want) {
+				t.Errorf("headless=%t: missing choice guidance %q", headless, want)
+			}
+		}
+	}
+}
+
 func TestPromptChannelDelivery(t *testing.T) {
 	o, store, _ := testOrchestrator(t, nil)
 	c := store.threads[testCoord]

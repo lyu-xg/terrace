@@ -11,6 +11,7 @@ import (
 	"log/slog"
 	"net/http"
 	"os"
+	"regexp"
 	"runtime/debug"
 	"slices"
 	"strconv"
@@ -366,6 +367,9 @@ func (s *Server) websocket(w http.ResponseWriter, r *http.Request) {
 	}
 }
 
+// Match THREAD_ID in static/app/state.js.
+var presenceThreadID = regexp.MustCompile(`^thr_[a-zA-Z0-9_-]{4,48}$`)
+
 // presenceReport parses {"type":"presence",...} frames from the page.
 func presenceReport(msgType websocket.MessageType, payload []byte) (notify.PresenceReport, bool) {
 	var frame struct {
@@ -376,6 +380,18 @@ func presenceReport(msgType websocket.MessageType, payload []byte) (notify.Prese
 		json.Unmarshal(payload, &frame) != nil || frame.Type != "presence" {
 		return notify.PresenceReport{}, false
 	}
+	// Reuse the slice so even an entirely filtered list stays distinct from
+	// an omitted list, which indicates a legacy client.
+	ids := frame.ThreadIDs[:0]
+	for _, id := range frame.ThreadIDs {
+		if presenceThreadID.MatchString(id) && !slices.Contains(ids, id) {
+			ids = append(ids, id)
+			if len(ids) == 8 {
+				break
+			}
+		}
+	}
+	frame.ThreadIDs = ids
 	return frame.PresenceReport, true
 }
 

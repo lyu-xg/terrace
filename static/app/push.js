@@ -1,4 +1,4 @@
-import { API, state, $, escHtml, i18n, tr, THREAD_ID } from "./state.js";
+import { API, state, $, escHtml, i18n, tr, THREAD_ID, conversationPanes, isChatMode, isPaneVisible } from "./state.js";
 import { apiJson, formatRelativeTime } from "./format.js";
 import { toast } from "./markdown.js";
 import { readPreference, writePreference } from "./storage.js";
@@ -18,6 +18,7 @@ const webPush = {
   busy: false,
   lastInputAt: Date.now(),
   lastPresenceIdleMs: 0,
+  lastPresenceThreads: null,
   presenceTimer: null,
 };
 
@@ -315,23 +316,41 @@ async function setProjectPushMuted(muted) {
   }
 }
 
-// Presence: while a tab is visible, focused and used, the server holds
-// pushes back. Reports go out on every change and every 30 s while visible.
-function webPushPresenceFrame() {
+// Both sides of a split count, even when only one composer has focus.
+function visiblePresenceThreadIds() {
+  if (isChatMode() || !state.activeProjectId || state.projectPageOpen) return [];
+  return Object.values(conversationPanes)
+    .filter(pane => isPaneVisible(pane) && THREAD_ID.test(pane.activeThreadId))
+    .map(pane => pane.activeThreadId);
+}
+
+function webPushPresenceFrame(threadIds = visiblePresenceThreadIds()) {
   return JSON.stringify({
     type: "presence", visible: document.visibilityState === "visible", focused: document.hasFocus(),
-    idle_ms: Math.max(0, Date.now() - webPush.lastInputAt),
+    idle_ms: Math.max(0, Date.now() - webPush.lastInputAt), thread_ids: threadIds,
   });
 }
 
-function sendWebPushPresence(ws = state.ws) {
+function sendWebPushPresence(ws = state.ws, threadIds = visiblePresenceThreadIds()) {
   if (!webPush.enabled || !ws || ws.readyState !== WebSocket.OPEN) return;
   try {
-    ws.send(webPushPresenceFrame());
+    ws.send(webPushPresenceFrame(threadIds));
+    webPush.lastPresenceThreads = threadIds.join(",");
     webPush.lastPresenceIdleMs = Date.now() - webPush.lastInputAt;
   } catch {
     // The socket's own error handling reconnects.
   }
+}
+
+// Navigation can hide and restore panes in a single task. Report the final
+// layout once, without deduplicating focus, heartbeat or reconnect reports.
+function syncWebPushPresence() {
+  if (!webPush.enabled) return;
+  queueMicrotask(() => {
+    if (document.visibilityState !== "visible") return;
+    const ids = visiblePresenceThreadIds();
+    if (ids.join(",") !== webPush.lastPresenceThreads) sendWebPushPresence(state.ws, ids);
+  });
 }
 
 function startWebPushPresence() {
@@ -416,6 +435,6 @@ function webPushActiveHere() {
 }
 
 export {
-  webPush, initWebPush, wireWebPush, openWebPushSettings, renderWebPush, renderProjectPushSetting, sendWebPushPresence,
+  webPush, initWebPush, wireWebPush, openWebPushSettings, renderWebPush, renderProjectPushSetting, sendWebPushPresence, syncWebPushPresence,
   closeSettledWebPushNotifications, webPushActiveHere, webPushContext, webPushKey, webPushSameKey, webPushDeviceLabel,
 };

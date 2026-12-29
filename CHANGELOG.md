@@ -4,6 +4,17 @@ This changelog follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) 
 
 ## [Unreleased]
 
+## [1.5.9] - 2026-12-30
+
+### Changed
+
+- **Stronger interactive selection prompting**: update Coordinator prompts and the \`ask_user\` tool description to prefer interactive selection cards whenever offering 2–6 concrete options (plans, tradeoffs, preferences, scope, or next steps) instead of plain-text \`1. 2. 3. 4.\` numbered lists, while keeping risk approvals strictly on \`request_approval\` (#220).
+- **Immediate PWA Web Push for selection cards & per-thread presence scoping**: treat \`ask_user\` choice cards as immediately settled so Web Push delivers during streaming turns without waiting for turn end or \`SettleWait\`, and scope browser presence suppression to currently visible conversation \`thread_ids\` (\`PresentInThread\`) so active viewing of another thread or project no longer suppresses PWA notifications on mobile/desktop (backward compatible with older clients) (#220).
+
+### Notes
+
+- Zero database migration (SQLite Schema 55 unchanged from \`v1.5.0\`–\`v1.5.8\`).
+
 ## [1.5.8] - 2026-12-30
 
 ### Changed

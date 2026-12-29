@@ -938,7 +938,7 @@ import { readPreference, writePreference } from "./storage.js";
       const shown = editorText(doc.draft);
       if (!editor) {
         destroyLiveEditors(body);
-        body.innerHTML = `<textarea class="fp-editor note-editor" spellcheck="true" autocomplete="off" data-1p-ignore data-lpignore="true" data-bwignore="true" data-protonpass-ignore="true" data-form-type="other"></textarea>`;
+        body.innerHTML = `<textarea class="fp-editor note-editor" spellcheck="false" autocomplete="off" data-1p-ignore data-lpignore="true" data-bwignore="true" data-protonpass-ignore="true" data-form-type="other"></textarea>`;
         editor = body.querySelector(".note-editor");
         editor.value = shown;
       } else if (editor.value !== shown) {

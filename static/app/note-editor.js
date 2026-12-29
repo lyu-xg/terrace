@@ -147,8 +147,8 @@ class BulletWidget extends WidgetType {
   eq(other) { return other.depth === this.depth; }
   toDOM() {
     const dot = document.createElement("span");
-    dot.className = "cm-md-bullet";
-    dot.textContent = ["•", "◦", "‣"][this.depth % 3];
+    dot.className = this.depth % 2 ? "cm-md-bullet is-hollow" : "cm-md-bullet";
+    dot.setAttribute("aria-hidden", "true");
     return dot;
   }
 }
@@ -240,6 +240,68 @@ function childText(state, node, name) {
   return child ? state.sliceDoc(child.from, child.to) : "";
 }
 
+// The selection's end is exclusive. In particular, a caret at the first body
+// character must not reveal the prefix or move the text under the pointer.
+function editingPrefix(state, from, to, focused) {
+  return focused && state.selection.ranges.some((r) =>
+    r.from < to && (r.empty ? r.from >= from : r.to > from));
+}
+
+// Reserve the same column for every number, including across 9 → 10.
+function orderedDigits(list) {
+  let digits = 1;
+  for (const item of list.getChildren("ListItem")) {
+    const mark = item.getChild("ListMark");
+    if (mark) digits = Math.max(digits, mark.to - mark.from - 1);
+  }
+  return digits;
+}
+
+function decorateListItem(state, item, lists, focused, decos) {
+  const mark = item.getChild("ListMark");
+  if (!mark) return null;
+  const line = state.doc.lineAt(mark.from);
+  const depth = lists.length - 1;
+  const digits = lists[depth];
+  // A later paragraph can also parse as a Task. Never hide across a newline.
+  const marker = item.getChild("Task")?.getChild("TaskMarker");
+  const task = marker && marker.from < line.to ? marker : null;
+  const afterSpace = (pos) => pos + (/^[ \t]/.test(state.doc.sliceString(pos, pos + 1)) ? 1 : 0);
+  const markEnd = afterSpace(task?.to ?? mark.to);
+  const kind = digits ? "ordered" : "bullet";
+  const classes = `cm-md-list-${kind}${task ? " cm-md-list-task" : ""}`;
+  let style = `--list-depth: ${depth}`;
+  if (digits) style += `; --list-number-w: max(24px, ${digits}ch + 12px)`;
+  const decorate = (name) => Decoration.line({ class: `${name} ${classes}`, attributes: { style } });
+
+  if (!editingPrefix(state, line.from, markEnd, focused)) {
+    decos.push(decorate("cm-md-list-item").range(line.from));
+    // Quote and sibling markers on the same line have their own decorations.
+    const prefix = line.text.slice(0, mark.from - line.from);
+    const leading = prefix.trimEnd().length;
+    const start = line.from + (leading ? leading + 1 : 0);
+    if (start < mark.from) decos.push(hide.range(start, mark.from));
+    if (digits) {
+      decos.push(markClass("cm-md-list-number").range(mark.from, mark.to));
+      const end = task?.from ?? markEnd;
+      if (end > mark.to) decos.push(hide.range(mark.to, end));
+    } else if (task) {
+      decos.push(hide.range(mark.from, task.from));
+    } else {
+      decos.push(Decoration.replace({ widget: new BulletWidget(depth) }).range(mark.from, markEnd));
+    }
+    if (task) {
+      const checked = /x/i.test(state.sliceDoc(task.from, task.to));
+      decos.push(Decoration.replace({ widget: new TaskWidget(checked) }).range(task.from, markEnd));
+      if (checked && markEnd < line.to) decos.push(markClass("cm-md-task-done").range(markEnd, line.to));
+    }
+  }
+  return {
+    from: line.from, to: item.to, indent: afterSpace(mark.to) - line.from,
+    continuation: decorate("cm-md-list-continuation"),
+  };
+}
+
 function buildDecorations(state, focused, renderBlock) {
   const decos = [];
   const doc = state.doc;
@@ -257,7 +319,8 @@ function buildDecorations(state, focused, renderBlock) {
     if (withSpace && doc.sliceString(to, to + 1) === " ") to += 1;
     if (to > from) decos.push(hide.range(from, to));
   };
-  let listDepth = -1;
+  const items = [];
+  const lists = []; // Per nesting level: zero for bullets, digit count for ordered lists.
 
   syntaxTree(state).iterate({
     enter(node) {
@@ -265,7 +328,7 @@ function buildDecorations(state, focused, renderBlock) {
       switch (name) {
         case "BulletList":
         case "OrderedList":
-          listDepth++;
+          lists.push(name === "OrderedList" ? orderedDigits(node.node) : 0);
           return;
         case "ATXHeading1": case "ATXHeading2": case "ATXHeading3":
         case "ATXHeading4": case "ATXHeading5": case "ATXHeading6": {
@@ -331,30 +394,9 @@ function buildDecorations(state, focused, renderBlock) {
           decos.push(markClass(href ? "cm-md-image-src cm-md-link" : "cm-md-image-src", href ? { "data-href": href, title: href } : undefined).range(from, to));
           return false;
         }
-        case "ListMark": {
-          const item = node.node.parent;
-          if (item?.parent?.name !== "BulletList") {
-            decos.push(markClass("cm-md-list-number").range(from, to));
-            return;
-          }
-          const task = item.getChild("Task");
-          if (task) {
-            // A task item shows only its box; the bullet and its space hide.
-            hideMark(from, to, true);
-          } else if (!(focused && state.selection.ranges.some((r) => r.head > from && r.head < to))) {
-            decos.push(Decoration.replace({ widget: new BulletWidget(Math.max(0, listDepth)) }).range(from, to));
-          }
-          return;
-        }
-        case "TaskMarker": {
-          const checked = /x/i.test(state.sliceDoc(from, to));
-          if (checked) {
-            const line = doc.lineAt(from);
-            if (to < line.to) decos.push(markClass("cm-md-task-done").range(to, line.to));
-          }
-          if (!(focused && state.selection.ranges.some((r) => r.head > from && r.head < to))) {
-            decos.push(Decoration.replace({ widget: new TaskWidget(checked) }).range(from, to));
-          }
+        case "ListItem": {
+          const item = decorateListItem(state, node.node, lists, focused, decos);
+          if (item) items.push(item);
           return;
         }
         case "Blockquote":
@@ -364,8 +406,9 @@ function buildDecorations(state, focused, renderBlock) {
           if (!isActive(from)) hideMark(from, to, true);
           return;
         case "FencedCode": {
+          const closed = node.node.getChildren("CodeMark").length === 2;
           if (renderBlock && /^mermaid(?:\s|$)/i.test(childText(state, node.node, "CodeInfo")) &&
-              node.node.getChildren("CodeMark").length === 2 && !selectionTouches(state, from, to, focused)) {
+              closed && !selectionTouches(state, from, to, focused)) {
             const source = state.sliceDoc(from, to);
             const widget = new HtmlWidget(source, renderBlock(source), "mermaid");
             const block = doc.lineAt(from).from === from && doc.lineAt(to).to === to;
@@ -375,8 +418,8 @@ function buildDecorations(state, focused, renderBlock) {
           addLines(from, to, lineClass("cm-md-codeblock"));
           const first = doc.lineAt(from);
           const last = doc.lineAt(to);
-          decos.push(lineClass("cm-md-fence").range(first.from));
-          if (last.number !== first.number) decos.push(lineClass("cm-md-fence").range(last.from));
+          decos.push(lineClass("cm-md-fence cm-md-fence-start").range(first.from));
+          if (closed) decos.push(lineClass("cm-md-fence cm-md-fence-end").range(last.from));
           return false;
         }
         case "CodeBlock":
@@ -433,9 +476,30 @@ function buildDecorations(state, focused, renderBlock) {
       }
     },
     leave(node) {
-      if (node.name === "BulletList" || node.name === "OrderedList") listDepth--;
+      if (node.name === "BulletList" || node.name === "OrderedList") lists.pop();
     },
   });
+  // List items arrive in document order. Give each physical continuation
+  // only its innermost item's column, even after a nested list ends.
+  const stack = [];
+  let next = 0, pos = 0;
+  for (const text of doc.iterLines()) {
+    while (stack.length && stack.at(-1).to < pos) stack.pop();
+    while (next < items.length && items[next].from === pos) stack.push(items[next++]);
+    const item = stack.at(-1);
+    if (!text && !isActive(pos)) {
+      const raw = syntaxAncestors(state, pos, -1).some((name) => LITERAL_BLOCKS.has(name) || name === "Table");
+      if (!raw) decos.push(lineClass("cm-md-blank").range(pos));
+    }
+    if (item && pos > item.from) {
+      const indent = Math.min(item.indent, text.match(/^[ \t]*/)[0].length);
+      if (!editingPrefix(state, pos, pos + indent, focused)) {
+        decos.push(item.continuation.range(pos));
+        if (indent) decos.push(hide.range(pos, pos + indent));
+      }
+    }
+    pos += text.length + 1;
+  }
   return Decoration.set(decos, true);
 }
 
@@ -785,7 +849,7 @@ function createNoteEditor({ parent, text = "", label = "", onChange, slashLabel 
           ...defaultKeymap.filter((binding) => !APP_KEYS.has(binding.key)),
         ]),
         EditorView.contentAttributes.of({
-          "aria-label": label, "aria-multiline": "true", spellcheck: "true", autocapitalize: "sentences",
+          "aria-label": label, "aria-multiline": "true", spellcheck: "false", autocapitalize: "sentences",
           "data-1p-ignore": "", "data-lpignore": "true", "data-bwignore": "true", "data-form-type": "other",
         }),
         EditorView.perLineTextDirection.of(true),

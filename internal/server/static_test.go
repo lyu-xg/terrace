@@ -93,7 +93,7 @@ func TestEmbeddedStaticHashingHealthzAndWS(t *testing.T) {
 	if len(modules) == 0 {
 		t.Fatal("embedded static/app has no modules")
 	}
-	for _, name := range modules {
+	for _, name := range append(modules, "model3d-viewer.js") {
 		data, err := fs.ReadFile(embedded, name)
 		must(t, err)
 		hash := sha8(data)

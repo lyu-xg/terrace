@@ -157,12 +157,14 @@ import { hashText } from "./timeline.js";
       if (threadId && mediaContext?.projectId === null) return keep(escHtml(linkLabel));
       if (threadId) return keep(renderRef(threadId, linkLabel, threadRefInfo(threadId, threadLookup, linkLabel)));
 
-      const url = escHtml(target);
+      // Bare workspace model links also resolve relative to a previewed Markdown file.
+      const relativeModel = /^[^\s:/][^\s:]*\.(?:glb|stl|3mf|obj)$/i.test(target) && !target.startsWith("~/");
+      const url = escHtml(relativeModel && mediaContext?.directory ? mediaContext.directory + target : target);
       const caption = emphasis(escHtml(linkLabel)).replace(/`([^`\n]+)`/g, "<code>$1</code>");
       if (/^https?:\/\/\S+$/.test(target)) {
         return keep(`<a href="${url}" target="_blank" rel="noopener noreferrer">${caption}</a>`);
       }
-      if (/^(?:file:\/\/|\/|\.\.?\/|~\/)\S+$/.test(target)) {
+      if (relativeModel || /^(?:file:\/\/|\/|\.\.?\/|~\/)\S+$/.test(target)) {
         if (mediaContext?.projectId === null) return keep(escHtml(match));
         return keep(`<span role="button" tabindex="0" class="local-file-ref" data-preview-path="${url}" data-copy-path="${url}" title="${url}">${caption}</span>`);
       }

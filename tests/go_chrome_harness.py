@@ -1108,7 +1108,8 @@ class GoChromeTest(unittest.IsolatedAsyncioTestCase):
         with chrome_log.open("w") as log:
             chrome = subprocess.Popen(
                 [
-                    CHROME_BIN, "--headless=new", "--no-sandbox", "--disable-gpu", "--disable-dev-shm-usage",
+                    CHROME_BIN, "--headless=new", "--no-sandbox", "--disable-dev-shm-usage",
+                    *getattr(self, "graphics_args", ["--disable-gpu"]),
                     "--no-first-run", "--no-proxy-server", "--remote-debugging-port=0",
                     # Size the headless OS window above all emulated desktop/mobile/tablet viewports
                     # (including 2560x1440, 820x1180@2x -> 1640x2360 and 390x844@2x -> 780x1688)

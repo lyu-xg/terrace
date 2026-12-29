@@ -1542,6 +1542,7 @@ function scan(dir) {
     for (const [index, line] of lines.entries()) {
       for (const char of decodeEscapes(line, extension)) {
         const value = char.codePointAt(0);
+        if (relative === "static/vendor/three/LICENSE" && value === 0x00A9) continue; // Upstream copyright sign.
         if (value <= 0x7F || textGlyphs.has(value) || !blocked.test(char)) continue;
         const codepoint = value.toString(16).toUpperCase().padStart(4, "0");
         violations.push(relative + ":" + (index + 1) + ": U+" + codepoint);
@@ -1610,6 +1611,9 @@ const dynamicKeys = new Set([
   ...["thread_busy", "open_request", "worker_dirty", "base_dirty", "head_changed", "base_changed",
     "needs_rebase", "rebase_conflict", "git_state", "unmerged", "no_commits", "resolved",
     "check_required", "check_unconfigured", "merge_history", "cleanup_files", "worktree_cleaned"].map(reason => "land.reason." + reason),
+  ...["iso", "front", "right", "top", "fit", "section", "measure", "clear", "parts", "part", "grid",
+    "wire", "first", "second", "distance", "dimensions", "triangles", "webgl", "error", "x", "y", "z"]
+    .map(key => "model3d." + key),
   "page.title",
 ]);
 const unused = enKeys.filter(k => !dynamicKeys.has(k) && !js.includes(JSON.stringify(k))
@@ -1689,13 +1693,41 @@ console.log(`I18N_OK:${enKeys.length}`);
         self.assertRegex(html, r'<div id="swipe-hint" class="swipe-hint hidden" aria-hidden="true">')
         self.assertIn('id="swipe-hint-label"', html)
         for ext in ("css", "js"):
-            self.assertCountEqual(frontend_assets(ext), STATIC_ROOT.glob(f"*.{ext}"))
+            lazy = [STATIC_ROOT / "model3d-viewer.js"] if ext == "js" else []
+            self.assertCountEqual(frontend_assets(ext) + lazy, STATIC_ROOT.glob(f"*.{ext}"))
             for asset in frontend_assets(ext):
                 self.assertIn(f'static/{asset.name}?v=74"', html)
         scripts = [path.name for path in frontend_assets("js")]
         self.assertLess(scripts.index("dom.js"), scripts.index("math.js"))
         for name in ("dom.js", "i18n.js", "usage.js", "preview.js", "channel-plan.js"):
             self.assertLess(scripts.index(name), scripts.index("app.js"))
+
+    def test_model3d_preview(self):
+        self.run_frontend_node(r"""
+const context = {projectId: "p", threadId: "t"};
+for (const ext of ["glb", "STL", "3mf", "obj"]) {
+  const name = "part." + ext;
+  const link = "[model](" + name + ")";
+  assert.ok(renderMarkdown(link, undefined, context).includes('data-preview-path="' + name + '"'));
+  assert.doesNotMatch(renderMarkdown(link, undefined, {external:true}), /data-preview-path/);
+  assert.doesNotMatch(renderMarkdown(link, undefined, {projectId:null}), /data-preview-path/);
+  const file = normalizeFileInfo({name, preview_kind:"model3d", raw_url:"/raw", download_url:"/download"});
+  assert.equal(file.editable, false);
+  assert.equal(file.preview_kind, "model3d");
+}
+for (const [lang, label] of [["zh","剖面"], ["en","Section"]]) {
+  i18n.setLang(lang);
+  assert.equal(i18n.t("model3d.section"), label);
+}
+""")
+        preview = (STATIC_ROOT / "preview.js").read_text()
+        self.assertIn('kind === "model3d"', preview)
+        self.assertIn('await import("./model3d-viewer.js")', preview)
+        self.assertIn("fpState?.disposeModel?.()", preview.split("function closeFile()")[1])
+        viewer = (STATIC_ROOT / "model3d-viewer.js").read_text()
+        self.assertIn("return { setTheme, resize, dispose }", viewer)
+        self.assertIn("renderer?.forceContextLoss()", viewer)
+        self.assertNotIn('src="static/model3d-viewer.js', (STATIC_ROOT / "index.html").read_text())
 
     def test_app_modules_are_in_the_import_map(self) -> None:
         html = (STATIC_ROOT / "index.html").read_text(encoding="utf-8")
@@ -1707,6 +1739,8 @@ console.log(`I18N_OK:${enKeys.length}`);
         self.assertTrue(modules)
         # Vendored bundles a module imports are pinned by hand to their upstream version.
         vendor = {"./static/vendor/codemirror/codemirror.min.js": "./static/vendor/codemirror/codemirror.min.js?v=6.44.2"}
+        vendor["./static/vendor/three/three-viewer.min.js"] = "./static/vendor/three/three-viewer.min.js?v=0.184.0"
+        vendor["./static/model3d-viewer.js"] = "./static/model3d-viewer.js?v=74"
         self.assertEqual(
             imports,
             {**{f"./static/app/{name}": f"./static/app/{name}?v=74" for name in modules}, **vendor},

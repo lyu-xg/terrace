@@ -1215,6 +1215,53 @@ func TestLocalMediaPreviewAndRangeStreaming(t *testing.T) {
 		}
 	})
 
+	t.Run("model previews precede text and keep exact attachment bytes", func(t *testing.T) {
+		binarySTL := "solid" + strings.Repeat("\x00", 75) + "\x01" + strings.Repeat("\x00", 53)
+		for _, tc := range []struct {
+			name, data, mime string
+			valid            bool
+		}{
+			{"gear.GLB", "glTF\x02\x00", "model/gltf-binary", true},
+			{"part.stl", binarySTL, "model/stl", true},
+			{"ascii.STL", "solid sample\nendsolid sample", "model/stl", true},
+			{"bolt.3mf", "PK\x03\x04\x00", "model/3mf", true},
+			{"cube.obj", "# 立方体\nv 0 1 2", "model/obj", true},
+			{"bad.glb", "glTf", "model/gltf-binary", false},
+			{"bad.stl", binarySTL[:133], "model/stl", false},
+			{"bad.3mf", "PK\x05\x06", "model/3mf", false},
+			{"nul.obj", "v 0\x00", "model/obj", false},
+			{"bad.obj", "\xff", "model/obj", false},
+		} {
+			t.Run(tc.name, func(t *testing.T) {
+				path := filepath.Join(workspace, tc.name)
+				must(t, os.WriteFile(path, []byte(tc.data), 0600))
+				route := base + "info?path=" + url.QueryEscape(tc.name)
+				meta := decodeResponse[fileMetadata](t, f.request("GET", route, nil, 200))
+				want := "binary"
+				if tc.valid {
+					want = "model3d"
+				}
+				eq(t, meta.PreviewKind, want)
+				eq(t, meta.MimeType, tc.mime)
+				eq(t, meta.Editable, false)
+				eq(t, meta.ContentText == nil, true)
+				for _, u := range []string{meta.RawURL, meta.DownloadURL} {
+					body, h := f.raw("GET", u, nil, nil, 200)
+					eq(t, string(body), tc.data)
+					eq(t, h.Get("X-Content-Type-Options"), "nosniff")
+					eq(t, h.Get("Content-Type"), "application/octet-stream")
+					eq(t, strings.HasPrefix(h.Get("Content-Disposition"), "attachment;"), true)
+				}
+				must(t, os.Truncate(path, maxModel3DPreviewBytes+1))
+				meta = decodeResponse[fileMetadata](t, f.request("GET", route, nil, 200))
+				eq(t, meta.PreviewKind, "binary")
+			})
+		}
+		eq(t, isModel3DPreview("big.glb", []byte("glTF"), maxModel3DPreviewBytes), true)
+		eq(t, isModel3DPreview("split.obj", []byte("# \xe4\xb8"), 5), true)
+		eq(t, isModel3DPreview("split.obj", []byte("# \xe4\xb8"), 4), false)
+	})
+
 	t.Run("word documents preview in the browser and stay downloads", func(t *testing.T) {
 		zip := "PK\x03\x04\x14\x00\x00\x00\x08\x00" + "word/document.xml"
 		for _, tc := range []struct{ name, content, kind string }{

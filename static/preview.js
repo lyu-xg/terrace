@@ -873,11 +873,36 @@
       if (editing && editor) editor.readOnly = saving;
     }
 
+    async function showModelPreview(file, body, url) {
+      const placeholder = document.createElement("div");
+      placeholder.className = "preview-state-box";
+      placeholder.textContent = tr("preview.loading");
+      body.replaceChildren(placeholder);
+      try {
+        const { mountModel3DViewer } = await import("./model3d-viewer.js");
+        if (file !== fpState || !body.contains(placeholder)) return;
+        const root = document.documentElement;
+        const viewer = mountModel3DViewer(body, {
+          url, filename: file.info.name, theme: root.dataset.theme, t: tr,
+        });
+        const observer = new MutationObserver(() => viewer.setTheme(root.dataset.theme));
+        observer.observe(root, { attributeFilter: ["data-theme"] });
+        file.disposeModel = () => {
+          observer.disconnect();
+          viewer.dispose();
+        };
+      } catch {
+        placeholder.textContent = tr("model3d.error");
+      }
+    }
+
     function renderFilePreviewBody() {
       const body = $("fp-body");
       const { info, editing, editPreview, showRawMd, draft, contentText } = fpState;
       fpState.imageController?.destroy();
       fpState.imageController = null;
+      fpState.disposeModel?.();
+      fpState.disposeModel = null;
       const kind = info?.preview_kind;
       body.classList.toggle("is-image-preview", Boolean(info && kind === "image" && !editing));
       const markdown = kind === "markdown";
@@ -927,6 +952,8 @@
           updateFileDraftControls();
         });
         body.replaceChildren(editor);
+      } else if (kind === "model3d") {
+        void showModelPreview(fpState, body, rawUrl);
       } else if (kind === "pdf") {
         body.innerHTML = `
           <div class="preview-pdf-wrap">
@@ -1352,6 +1379,7 @@
     function closeFile() {
       // Unload embedded previews and invalidate requests for the closed file.
       fpState?.imageController?.destroy();
+      fpState?.disposeModel?.();
       releaseDocxPreview(fpState);
       const returnFocus = fpState?.returnFocus;
       fpState = null;

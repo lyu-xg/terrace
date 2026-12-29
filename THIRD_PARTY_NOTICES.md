@@ -34,6 +34,8 @@ Terrace bundles third-party Go modules (compiled into release binaries), inherit
 | musl libc | — | Transpiled in `modernc.org/libc` | MIT (with BSD-2-Clause / permissive portions) | Copyright © 2005-2020 Rich Felker, et al. | [Notice](#musl-libc) |
 | go-netdb | — | `modernc.org/libc` (macOS builds) | MIT | Copyright (c) 2012 Dominik Honnef | [Notice](#go-netdb) |
 | NixOS/nixpkgs | — | `modernc.org/libc` | MIT | Copyright (c) 2003-2025 Eelco Dolstra and the Nixpkgs/NixOS contributors | [Notice](#nixos-nixpkgs) |
+| three | `v0.184.0` (`static/vendor/three/`) | 3D file preview | MIT | Copyright © 2010-2026 three.js authors | [License](#three) |
+| fflate | `v0.8.2` | Bundled in `three-viewer.min.js` for 3MF | MIT | Copyright (c) 2023 Arjun Barrett | [License](#fflate) |
 | KaTeX | `v0.16.47` (`static/vendor/katex/`) | Vendored in repository & binary | MIT | Copyright (c) 2013-2020 Khan Academy and other contributors | [License](#katex) |
 | Mermaid, @mermaid-js/core and @mermaid-js/plugin-html-labels | `v13.0.0` (`static/vendor/mermaid/`) | Vendored in repository & binary | MIT | Copyright (c) 2014 - 2026 Knut Sveidqvist | [License](#mermaid) |
 | DOMPurify | `v3.5.0` (bundled in `html-labels.min.js`) | Vendored in repository & binary | Apache-2.0 (dual Apache-2.0 or MPL-2.0) | Copyright (c) Cure53 and other contributors | [License](#mermaid) |
@@ -767,6 +769,62 @@ SOFTWARE OR THE USE OR OTHER DEALINGS IN THE SOFTWARE.
 ---
 
 ## Vendored Frontend Assets
+
+### three
+
+Source: https://github.com/mrdoob/three.js
+
+```text
+The MIT License
+
+Copyright © 2010-2026 three.js authors
+
+Permission is hereby granted, free of charge, to any person obtaining a copy
+of this software and associated documentation files (the "Software"), to deal
+in the Software without restriction, including without limitation the rights
+to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+copies of the Software, and to permit persons to whom the Software is
+furnished to do so, subject to the following conditions:
+
+The above copyright notice and this permission notice shall be included in
+all copies or substantial portions of the Software.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN
+THE SOFTWARE.
+```
+
+### fflate
+
+Source: https://github.com/101arrowz/fflate
+
+```text
+MIT License
+
+Copyright (c) 2023 Arjun Barrett
+
+Permission is hereby granted, free of charge, to any person obtaining a copy
+of this software and associated documentation files (the "Software"), to deal
+in the Software without restriction, including without limitation the rights
+to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+copies of the Software, and to permit persons to whom the Software is
+furnished to do so, subject to the following conditions:
+
+The above copyright notice and this permission notice shall be included in all
+copies or substantial portions of the Software.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
+SOFTWARE.
+```
 
 ### KaTeX
 

@@ -249,6 +249,7 @@ import { chatModeSelect, chatModeNewChat, chatModeRename, chatModePin, chatModeO
     $("btn-chat-new")?.addEventListener("click", () => void chatModeNewChat({ focus: true }));
     search?.addEventListener("input", () => {
       state.chat.query = search.value;
+      list.scrollTop = 0;
       chatListRender();
       chatListScheduleSearch();
     });
@@ -259,6 +260,7 @@ import { chatModeSelect, chatModeNewChat, chatModeRename, chatModePin, chatModeO
         event.stopPropagation();
         search.value = "";
         state.chat.query = "";
+        list.scrollTop = 0;
         state.chat.results = null;
         chatListRender();
       } else if (event.key === "Enter") {

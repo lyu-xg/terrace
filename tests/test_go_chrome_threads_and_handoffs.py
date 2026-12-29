@@ -4168,6 +4168,51 @@ class GoChromeThreadsAndHandoffsTest(go_chrome_harness.GoChromeTest):
         })()""")
         await self.assert_swipe_layout(390, 844)
 
+    async def test_quickjump_wheel_and_keyboard_across_groups(self):
+        project = self.new_project("Studio")
+        other = self.new_project("Field notes")
+        tid = project["coordinator"]["id"]
+        for i in range(16):
+            self.api(f"/api/projects/{project['project']['id']}/threads", "POST", {
+                "title": f"Atlas design {i}", "workspace_mode": "shared", "auto_start": False,
+            })
+        for group, thread in (("local", tid), ("global", other["coordinator"]["id"])):
+            self.seed_unread_transcript(thread, [
+                (f"msg_{group}_{i}", "user", f"Atlas review {i}", []) for i in range(16)
+            ])
+
+        await self.open(1280, 720, thread=tid)
+        await self.press("k", 75, modifiers=2)
+        await self.fill("#quickjump-input", "Atlas")
+        await self.wait("q('#quickjump-messages button') && q('#quickjump-global-results button')")
+        await self.cdp.eval_js("""Promise.all(document.getAnimations().filter(a => a.effect.getTiming().iterations === 1)
+            .map(a => a.finished.catch(() => {})))""")
+        input_top = "document.querySelector('#quickjump-input').getBoundingClientRect().top"
+        top = await self.cdp.eval_js(input_top)
+        scroll = "document.querySelector('#quickjump-list').parentElement.scrollTop"
+        for group in ("quickjump-list", "quickjump-messages", "quickjump-global-results"):
+            row = f"#{group} .thread-item:first-child"
+            await self.point_inside(row)
+            before = await self.cdp.eval_js(scroll)
+            await self.wheel_chat(240, row)
+            await self.wait(f"{scroll} > {before}")
+            self.assertEqual(await self.cdp.eval_js(input_top), top)
+            await self.wait(f"q('#{group}').scrollHeight === q('#{group}').clientHeight")
+
+        await self.wheel_chat(5000, ".quickjump-results")
+        await self.wait("q('#quickjump-global-results button:last-child').getBoundingClientRect().bottom <= "
+                        "q('.quickjump-results').getBoundingClientRect().bottom + 1")
+        self.assertEqual(await self.cdp.eval_js(input_top), top)
+        await self.fill("#quickjump-input", "Atlas design")
+        await self.wait(f"{scroll} === 0")
+        await self.press("ArrowUp", 38)
+        await self.wait(f"{scroll} > 0")
+        await self.press("ArrowDown", 40)
+        await self.wait(f"{scroll} === 0")
+        await self.press("Enter", 13)
+        await self.wait("!q('#modal-quickjump').checkVisibility() && "
+                        "q('#worker-active-thread-title').textContent.includes('Atlas design')")
+
     async def test_desktop_right_pane_nav_recents_and_global_search(self):
         (self.root / "reply.md").write_text("zephyrglobalneedle ready for 跨项目搜索验证.")
         (self.root / "release").touch()

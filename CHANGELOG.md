@@ -4,6 +4,22 @@ This changelog follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) 
 
 ## [Unreleased]
 
+## [1.5.8] - 2026-12-30
+
+### Changed
+
+- **Fail-closed outbound delivery for background channel turns**: background and inherited channel turns (`!origin.FromChat()`, such as `worker_report` / background task updates) now keep their final assistant text, interrupted turns, pending choices, and crash/error states internal (`SilentReason: "internal_turn"` / `"interrupted"`) and never auto-enqueue to `channel_outbox`; Coordinators report to the chat explicitly via `channel_send`, which inherits original reply/topic targeting across `shared`, `per_topic`, and `on_reply` modes (preserving explicit `reply_to_message_id` overrides and safe top-level fallback when an inherited target is no longer valid). Direct human channel turns (`origin.FromChat()`) retain automatic final reply delivery and now automatically suppress the segment's final reply (`SilentReason: "channel_send"`) once `channel_send` succeeds (`queued` or `duplicate`), resetting per-segment across native steers while keeping the 5-send per-turn quota and detached crash-recovery persistence (#218).
+
+### Fixed
+
+- **Remote Agent Bridge reconnect grace & half-open socket recovery**: give accepted and restored remote Bridge turns a 10-minute reconnect grace window while preserving the 45-second connection lease, 30-second offer TTL, and 45-second deadline clamp when canceled; lower Bridge client read timeout to 35s with a 10s reconnect backoff cap and continuous local heartbeat renewal until `bridge.retain` or grace expiry so transient network blips or server restarts no longer terminate healthy remote workers (#216).
+- **Quick Jump & Chat search results scrolling**: pin `#quickjump-input` above a single unified `.quickjump-results` scroll container, reset nested `.thread-list` overflow/overscroll traps, and add flex height constraints (`flex: 1 1 0%; min-height: 0;`) to `.chat-list` and `.modal-body` so search results scroll smoothly by wheel and keyboard across Firefox and Chrome on desktop and narrow viewports (#217).
+
+### Notes
+
+- Zero database migration (SQLite Schema 55 unchanged from `v1.5.0`–`v1.5.7`).
+- Wire v1 backward compatible with existing remote Bridge clients; upgrade remote Bridge binaries to `v1.5.8` to enable the 35s half-open detection and offline heartbeat renewal on the client side.
+
 ## [1.5.7] - 2026-12-29
 
 ### Added

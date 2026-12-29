@@ -472,6 +472,51 @@ console.log("MERMAID_FRAME_OK");
             self.assertIn('aria-keyshortcuts="Control+\\ Meta+\\"', html.split(f'id="{button}"', 1)[1].split(">", 1)[0])
         self.assertIn('plainShortcut && (e.key === "\\\\" || e.code === "Backslash")', js)
 
+    def test_notes_live_list_prefix_and_continuation_decorations(self) -> None:
+        """Exercise the editor's actual Markdown parser and decoration ranges without a DOM."""
+        script = r"""
+import assert from "node:assert/strict";
+import { readFileSync } from "node:fs";
+import { pathToFileURL } from "node:url";
+const file = pathToFileURL(process.argv[1]);
+const cm = new URL("../vendor/codemirror/codemirror.min.js", file);
+const src = readFileSync(file, "utf8").replace("../vendor/codemirror/codemirror.min.js", cm.href)
+  + "\nexport { EditorState, noteLanguage, buildDecorations };";
+const { EditorState, noteLanguage, buildDecorations } =
+  await import("data:text/javascript;base64," + Buffer.from(src).toString("base64"));
+
+const doc = "- outer\n  1. [x] inner\n     continued\n     - deep\n\n  outer again\n\n~~~\n\n~~~\n\n- another\n\n  [ ] later";
+const start = doc.indexOf("  1.");
+const body = doc.indexOf("inner");
+function inspect(anchor, head = anchor, focused = true) {
+  const state = EditorState.create({ doc, selection: { anchor, head }, extensions: [noteLanguage.extension] });
+  const lines = {}, boxes = [];
+  buildDecorations(state, focused).between(0, doc.length, (from, to, deco) => {
+    if (from === to) lines[state.doc.lineAt(from).number] = deco.spec;
+    else assert.ok(!doc.slice(from, to).includes("\n"));
+    if (deco.spec.widget) boxes.push(doc.slice(from, to));
+  });
+  assert.equal(state.doc.toString(), doc);
+  return { lines, boxes };
+}
+const { lines, boxes } = inspect(body);
+assert.deepEqual(boxes, ["- ", "[x] ", "- ", "- "]);
+assert.match(lines[2].class, /cm-md-list-ordered cm-md-list-task/);
+for (const [n, depth] of [[1, 0], [2, 1], [3, 1], [4, 2], [6, 0]])
+  assert.ok(lines[n].attributes.style.includes("--list-depth: " + depth));
+assert.match(lines[3].class, /cm-md-list-continuation/);
+assert.match(lines[6].class, /cm-md-list-continuation/);
+assert.equal(lines[7].class, "cm-md-blank");
+assert.equal(lines[9].class, "cm-md-codeblock");
+for (let pos = start; pos < body; pos++) assert.equal(inspect(pos).lines[2], undefined);
+assert.equal(inspect(body + 2, body - 1).lines[2], undefined);
+assert.deepEqual(inspect(body + 2, body).boxes, boxes);
+assert.deepEqual(inspect(0, start).boxes, boxes.slice(1));
+assert.deepEqual(inspect(start, body, false).boxes, boxes);
+"""
+        subprocess.run(["node", "--input-type=module", "-e", script, str(STATIC_ROOT / "app/note-editor.js")],
+                       check=True)
+
     def test_notes_title_and_layout_helpers(self) -> None:
         """Note titles match the server rule, and a stored layout is sanitized before use."""
         script = r"""

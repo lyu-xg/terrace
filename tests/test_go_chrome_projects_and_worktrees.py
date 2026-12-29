@@ -4740,6 +4740,100 @@ class GoChromeProjectsAndWorktreesTest(go_chrome_harness.GoChromeTest):
         self.assertEqual(await self.cdp.eval_js(f"{live}.getSelection().head"), len(expected.replace("\r\n", "\n")))
         self.assertEqual(note()["content"], expected)
 
+    async def test_notes_live_typography_and_list_editing(self):
+        created = self.new_project("Typography")
+        pid, coord = created["project"]["id"], created["coordinator"]["id"]
+        long = "Wrap 中英文混排 for a narrow preview. " * 7
+        note = ("# Review\n\nLatency `289 ms`\n## Checks\n\n"
+                f"- Root\n  - {long}\n    continued\n    - Deep\n"
+                f"9. First\n10. {long}\n- [ ] {long}\n\n- Parent\n- Child")
+        self.api(f"/api/projects/{pid}/notes", "POST", {"slug": "review", "content": note})
+        await self.open(1920, 1230, thread=coord)
+        await self.click("#btn-toggle-notes")
+        await self.click('#notes-list [data-note-slug="review"]')
+        await self.wait("q('.note-live .cm-md-task')")
+        live = self.live_note("review")
+        await self.cdp.eval_js(f"{live}.select(1e9)")
+        await self.wait("q('.cm-md-h1 + .cm-md-blank')")
+        self.assertFalse(await self.cdp.eval_js("document.querySelector('.note-live .cm-content').spellcheck"))
+        metrics = await self.cdp.eval_js("""(() => {
+          const el = document.querySelector('.note-live .cm-content');
+          const style = sel => getComputedStyle(el.querySelector(sel));
+          const lines = [...el.querySelectorAll('.cm-md-list-item, .cm-md-list-continuation')];
+          return {
+            heading: [style('.cm-md-h1').paddingTop, style('.cm-md-h2').paddingTop, style('.cm-md-h2').paddingBottom],
+            dots: [...el.querySelectorAll('.cm-md-bullet')].slice(0, 3).map(dot => {
+              const circle = getComputedStyle(dot, '::before');
+              return [dot.textContent, dot.getAttribute('aria-hidden'), circle.borderRadius, circle.borderStyle];
+            }),
+            starts: lines.map(line => {
+              const range = document.createRange();
+              range.selectNodeContents(line.lastChild);
+              return Array.from(range.getClientRects(), r => r.left - line.getBoundingClientRect().left);
+            })
+          };
+        })()""")
+        self.assertEqual(metrics["heading"], ["2px", "22px", "5px"])
+        self.assertEqual(metrics["dots"], [["", "true", "50%", border] for border in ("none", "solid", "none")])
+        starts = metrics["starts"]
+        self.assertEqual([round(row[0]) for row in starts[:4]], [22, 46, 46, 70])
+        self.assertAlmostEqual(starts[4][0], starts[5][0], delta=0.5)
+        for row in (starts[1], starts[5], starts[6]):
+            self.assertGreater(len(row), 1)
+            for x in row[1:]:
+                self.assertAlmostEqual(x, row[0], delta=0.5)
+
+        for theme in ("light", "dark"):
+            await self.cdp.eval_js(f"document.documentElement.dataset.theme = '{theme}'")
+            self.assertTrue(await self.cdp.eval_js("""(() => {
+              const pill = getComputedStyle(document.querySelector('.note-live .cm-md-code'));
+              const card = getComputedStyle(document.querySelector('.note-col'));
+              return pill.backgroundColor !== card.backgroundColor && pill.backgroundColor !== 'rgba(0, 0, 0, 0)'
+                && pill.borderTopWidth === '1px' && pill.borderRadius === '5px';
+            })()"""))
+
+        # The first character is already outside the editable prefix.
+        body = note.index("Wrap")
+        point = await self.cdp.eval_js(f"{live}.view.coordsAtPos({body + 2})")
+        for kind in ("mousePressed", "mouseReleased"):
+            await self.cdp.send("Input.dispatchMouseEvent", {
+                "type": kind, "button": "left", "clickCount": 1,
+                "x": point["left"] + 0.2, "y": (point["top"] + point["bottom"]) / 2,
+            })
+        await self.wait(f"{live}.getSelection().head === {body + 2}")
+        await self.cdp.eval_js(f"{live}.select({body})")
+        self.assertAlmostEqual(await self.cdp.eval_js(f"{live}.view.coordsAtPos({body + 2}).left"), point["left"], delta=0.5)
+        await self.press("ArrowLeft", 37)
+        await self.wait("q('.cm-md-list-item + .cm-line').textContent.startsWith('  - Wrap')")
+        await self.press("ArrowRight", 39)
+        await self.wait(f"{live}.getSelection().head === {body} && q('.cm-md-bullet.is-hollow')")
+        await self.click(".cm-md-task")
+        self.assertEqual(await self.note_text("review"), note.replace("[ ]", "[x]"))
+        await self.click(".cm-md-task")
+        await self.click(".note-source-btn")
+        await self.wait("q('textarea.note-editor') && !q('textarea.note-editor').spellcheck")
+        self.assertEqual(await self.note_text_source("textarea.note-editor"), note)
+        await self.click(".note-source-btn")
+        await self.wait(f"{live}?.hasFocus()")
+        await self.cdp.eval_js(f"{live}.select(1e9)")
+        await self.press("Tab", 9)
+        self.assertEqual(await self.note_text("review"), note.replace("- Child", "  - Child"))
+        await self.press("Tab", 9, 8)
+        self.assertEqual(await self.note_text("review"), note)
+        await self.press("Enter", 13)
+        self.assertEqual(await self.note_text("review"), note + "\n- ")
+        await self.press("Enter", 13)
+        self.assertEqual(await self.note_text("review"), note + "\n\n")
+        await self.click(".cm-md-h1 + .cm-md-blank")
+        await self.wait(f"{live}.getSelection().head === {note.index(chr(10)) + 1}")
+        await self.type_text("Overview")
+        self.assertEqual(await self.note_text("review"), note.replace("# Review\n", "# Review\nOverview") + "\n\n")
+        # deleteMarkupBackward replaces a non-initial marker with its indent.
+        await self.cdp.eval_js(f"{live}.select(1e9)")
+        await self.type_text("- Parent\n- ")
+        await self.press("Backspace", 8)
+        self.assertTrue((await self.note_text("review")).endswith("- Parent\n  "))
+
     async def test_notes_live_editor_shortcuts_rendering_and_source_toggle(self):
         created = self.new_project("Live desk")
         pid, coord = created["project"]["id"], created["coordinator"]["id"]

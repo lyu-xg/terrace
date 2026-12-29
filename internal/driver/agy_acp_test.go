@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"os"
 	"path/filepath"
 	"slices"
 	"strings"
@@ -17,6 +18,10 @@ import (
 const acpScript = `#!/bin/sh
 set -eu
 [ "$1" = acp ] && [ "$2" = --stdio ] || exit 1
+if [ -e context/.agents/plugins/project-hub ]; then
+ echo 'stale project-hub plugin at ACP startup' >&2
+ exit 1
+fi
 read_frame() {
  IFS= read -r line
  printf '%s\n' "$line" > "$1"
@@ -78,6 +83,33 @@ func TestAgyACPEmptyThreadID(t *testing.T) {
 	})
 	if err != nil || !started {
 		t.Fatalf("started=%v err=%v", started, err)
+	}
+}
+
+func TestAgyACPRemovesStalePluginBeforeStart(t *testing.T) {
+	req := fixtureRequest(t)
+	req.RemoteSessionID = "sample"
+	req.ExtraDirs = []string{req.CtxDir}
+	plugins := filepath.Join(req.CtxDir, ".agents", "plugins")
+	plugin := filepath.Join(plugins, "project-hub")
+	if err := os.MkdirAll(plugin, 0700); err != nil {
+		t.Fatal(err)
+	}
+	writeFixture(t, filepath.Join(plugin, "plugin.json"), `{"name":"project-hub"}`, 0600)
+	for _, name := range []string{"mcp.json", "mcp_config.json"} {
+		writeFixture(t, filepath.Join(plugin, name), `{"mcpServers":{"project_hub":{"command":"stale"}}}`, 0600)
+	}
+	other := filepath.Join(plugins, "keep")
+	writeFixture(t, other, "unrelated", 0600)
+
+	// The fake checks for the plugin before reading even the initialize frame.
+	d := fakeAgyACP(t, req, "read_frame prompt\nfinish 10")
+	events := runTurn(t, d, req)
+	if !slices.Contains(eventTypes(events), "done") || acpFrame(t, req, "session")["method"] != "session/resume" {
+		t.Fatal(events)
+	}
+	if readFixture(t, other) != "unrelated" {
+		t.Fatal("modified unrelated plugin data")
 	}
 }
 

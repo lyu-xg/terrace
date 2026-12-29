@@ -152,6 +152,9 @@ func (o *Orchestrator) CreateProjectTask(ctx context.Context, p, owner string, r
 			selected = &r.Model
 		}
 		r.Driver, r.Model = o.workerDriverAndModel(project, r.Driver, selected)
+		if o.driverDisabled(r.Driver) {
+			return nil, ErrDriverUnavailable
+		}
 	}
 	if !reviewAllowed(req.Writer, req.Reviewer, project.AllowCooperativeReadonlyReview) {
 		return nil, fmt.Errorf("%w: select two known model families and an eligible read-only reviewer", model.ErrTaskInvalid)

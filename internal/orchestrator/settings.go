@@ -29,6 +29,9 @@ func (o *Orchestrator) UpdateProjectSettings(id string, patch model.ProjectPatch
 	if patch.CoordinatorModel != nil {
 		targetCoordModel = *patch.CoordinatorModel
 	}
+	if (patch.CoordinatorDriver != nil || patch.CoordinatorModel != nil || patch.CoordinatorEffort != nil) && o.driverDisabled(targetCoordDriver) {
+		return nil, ErrDriverUnavailable
+	}
 	if patch.CoordinatorEffort != nil {
 		normalized := strings.ToLower(strings.TrimSpace(*patch.CoordinatorEffort))
 		if !o.isValidEffort(targetCoordDriver, targetCoordModel, normalized) {
@@ -49,6 +52,9 @@ func (o *Orchestrator) UpdateProjectSettings(id string, patch model.ProjectPatch
 	targetWorkerModel := existing.WorkerModel
 	if patch.WorkerModel != nil {
 		targetWorkerModel = *patch.WorkerModel
+	}
+	if (patch.WorkerDriver != nil || patch.WorkerModel != nil || patch.WorkerEffort != nil) && o.driverDisabled(targetWorkerDriver) {
+		return nil, ErrDriverUnavailable
 	}
 	if patch.WorkerEffort != nil {
 		normalized := strings.ToLower(strings.TrimSpace(*patch.WorkerEffort))
@@ -230,6 +236,9 @@ func (o *Orchestrator) PatchThreadSettings(id string, patch model.ThreadPatch) (
 	if patch.Driver != nil && *patch.Driver != "" {
 		targetDriver = *patch.Driver
 	}
+	if (patch.Driver != nil || patch.Model != nil || patch.Effort != nil) && o.driverDisabled(targetDriver) {
+		return nil, ErrDriverUnavailable
+	}
 	if patch.Driver != nil && *patch.Driver != thread.Driver {
 		empty := ""
 		zero := 0
@@ -299,6 +308,9 @@ func (o *Orchestrator) CreateCoordinator(projectID, title string) (*model.Thread
 	if err != nil {
 		return nil, err
 	}
+	if o.driverDisabled(project.CoordinatorDriver) {
+		return nil, ErrDriverUnavailable
+	}
 	thread, err := o.store.CreateThread(model.Thread{Role: "coordinator", Title: title, ProjectID: project.ID,
 		WorkspaceMode: "shared", Workdir: project.WorkspacePath, Driver: project.CoordinatorDriver,
 		Model: project.CoordinatorModel, Effort: project.CoordinatorEffort})
@@ -313,6 +325,9 @@ func (o *Orchestrator) UpdateProjectRuntimeDefaults(runtime model.ProjectRuntime
 	defer o.mu.Unlock()
 	if o.closed {
 		return model.RuntimeUpdate{}, ErrClosed
+	}
+	if o.driverDisabled(runtime.Driver) {
+		return model.RuntimeUpdate{}, ErrDriverUnavailable
 	}
 	for _, target := range confirmed {
 		if o.deletingProjects[target.ID] {

@@ -56,7 +56,7 @@ func (s *Server) capabilities(w http.ResponseWriter, r *http.Request) (any, erro
 		}
 		workspace = project.WorkspacePath
 	}
-	var drivers []driverSummary
+	drivers := []driverSummary{}
 	for _, d := range s.cfg.CachedDrivers() {
 		// The empty ID is the CLI default, not a named model.
 		count := 0

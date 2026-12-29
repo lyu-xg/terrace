@@ -10,6 +10,7 @@ import (
 	"io"
 	"net/http"
 	"strconv"
+	"strings"
 	"time"
 
 	"github.com/lyu-xg/terrace/internal/federation"
@@ -320,8 +321,21 @@ func (f *Federation) checkCoordinator(link model.FederationLink) error {
 	if t == nil || t.Role != "coordinator" || t.Status == "resolved" || t.ProjectID != link.ProjectID {
 		return badRequest("Choose an active Coordinator in this project")
 	}
+	if f.cfg.IsDriverDisabled(t.Driver) {
+		return badRequest("Switch the Coordinator to an enabled driver")
+	}
 	if t.Driver == "agy" && link.InboundMode == "read_only" {
-		return badRequest("agy cannot enforce read_only. Switch the Coordinator to claude, codex or pi, or explicitly choose Standard (inbound_mode=standard) or Trusted (inbound_mode=trusted).")
+		var strict []string
+		for _, name := range []string{"claude", "codex", "pi"} {
+			if !f.cfg.IsDriverDisabled(name) {
+				strict = append(strict, name)
+			}
+		}
+		hint := "No strict read-only drivers are enabled."
+		if len(strict) > 0 {
+			hint = "Strict read-only drivers: " + strings.Join(strict, ", ") + "."
+		}
+		return badRequest("agy cannot enforce read_only. " + hint + " Switch the Coordinator or explicitly choose Standard (inbound_mode=standard) or Trusted (inbound_mode=trusted).")
 	}
 	return nil
 }

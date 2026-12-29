@@ -1003,7 +1003,7 @@ func (o *Orchestrator) replayDetachedQueuesLocked() error {
 			}
 		}
 		state.steers = next.Steers
-		if err := o.continuePersistedQueueLocked(thread, state, next.MessageID, next.Prefix); err != nil {
+		if err := o.continuePersistedQueueLocked(thread, state, next.MessageID, next.Prefix); err != nil && !errors.Is(err, ErrDriverUnavailable) {
 			return err
 		}
 		o.pruneLocked(thread.ID, state)

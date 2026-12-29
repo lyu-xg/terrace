@@ -115,7 +115,9 @@ func (c ModelCatalog) SupportedModelEfforts(driver, modelName string) []string {
 		}
 		return slices.Clone(drv.Efforts)
 	}
-	return SupportedModelEfforts(driver, modelName)
+	// A server can intentionally omit a driver. Never consult the client's
+	// local CLI or model cache to fill in a missing server option.
+	return nil
 }
 
 // IsValidModelEffort reports whether effort is valid for driver+model within c.
@@ -180,6 +182,9 @@ func (cfg *Config) ModelCatalogDefaults() CatalogDefaults {
 }
 
 func (cfg *Config) IsDriverAvailable(driver string) bool {
+	if cfg.IsDriverDisabled(driver) {
+		return false
+	}
 	switch driver {
 	case "agy":
 		return IsExecutable(cfg.AgyBin)
@@ -222,7 +227,7 @@ func (cfg *Config) ResolveAgyModelVariant(modelName, effort string) (string, str
 // probe in flight or runs one; concurrent turns share it, and it times out
 // after 15 s. Later calls use the recorded list while it refreshes.
 func (cfg *Config) AgyTurnModel(modelName, effort string) (resolved, resolvedEffort string, known bool) {
-	if cfg == nil {
+	if cfg == nil || cfg.IsDriverDisabled("agy") {
 		resolved, resolvedEffort = resolveAgyModelVariantFromList(modelName, effort, nil)
 		return resolved, resolvedEffort, false
 	}
@@ -314,6 +319,9 @@ func (cfg *Config) AllowsSavedModel(driver, id string) bool {
 // ValidateWorkerModel checks an explicit worker choice without launching a CLI.
 // Picker fallbacks provide effort hints but cannot establish membership.
 func (cfg *Config) ValidateWorkerModel(driver, id string) error {
+	if cfg.IsDriverDisabled(driver) {
+		return fmt.Errorf("driver %q is disabled", driver)
+	}
 	id = strings.TrimSpace(id)
 	if id == "" {
 		return nil
@@ -352,6 +360,9 @@ func (cfg *Config) ListedModels(driver string) []ModelOption {
 }
 
 func (s *CatalogService) listedModels(driver string, refresh bool) []ModelOption {
+	if s.cfg.IsDriverDisabled(driver) {
+		return nil
+	}
 	switch driver {
 	case "claude":
 		return claudeModelOptions(s.claude.load(s.cfg.ClaudeBin))
@@ -380,50 +391,65 @@ func listedCodexModels(discovered []ModelOption) []ModelOption {
 }
 
 func (s *CatalogService) GetModelCatalog(refresh bool) ModelCatalog {
-	agyModels := s.listedModels("agy", refresh)
-	codexDiscovered := s.codex.load(refresh)
-	codexModels := listedCodexModels(codexDiscovered)
-	claudeModels := s.listedModels("claude", refresh)
-	piModels := s.listedModels("pi", refresh)
-	return ModelCatalog{
-		Drivers:  s.driverOptions(claudeModels, codexModels, piModels, agyModels),
-		Defaults: s.defaults(codexDiscovered),
-	}
+	var codex []ModelOption
+	drivers := s.driverOptions(func(id string) ([]ModelOption, bool) {
+		if id == "codex" {
+			codex = s.codex.load(refresh)
+			return listedCodexModels(codex), false
+		}
+		return s.listedModels(id, refresh), false
+	})
+	return ModelCatalog{Drivers: drivers, Defaults: s.defaults(codex)}
 }
 
 // CachedDrivers uses the last model listings and built-in defaults. Inventory
 // reads must never execute a CLI or scan a binary to populate a cold cache.
 func (cfg *Config) CachedDrivers() []DriverOption {
 	s := cfg.catalogService()
-	claude := s.claude.cached()
-	s.codex.mu.Lock()
-	codex := s.codex.models
-	s.codex.mu.Unlock()
-	pi, agy := s.pi.cached(), s.agy.cached()
-	cold := map[string]bool{"codex": len(codex) == 0, "pi": len(pi) == 0, "agy": len(agy) == 0}
-	if len(pi) == 0 {
-		pi = piFallbackModels
-	}
-	drivers := s.driverOptions(claudeModelOptions(claude), listedCodexModels(codex), pi, agy)
-	for i := range drivers {
-		drivers[i].CatalogCold = cold[drivers[i].ID]
-	}
-	return drivers
+	return s.driverOptions(func(id string) ([]ModelOption, bool) {
+		switch id {
+		case "claude":
+			return claudeModelOptions(s.claude.cached()), false
+		case "codex":
+			s.codex.mu.Lock()
+			defer s.codex.mu.Unlock()
+			return listedCodexModels(s.codex.models), len(s.codex.models) == 0
+		case "pi":
+			if models := s.pi.cached(); len(models) > 0 {
+				return models, false
+			}
+			return piFallbackModels, true
+		case "agy":
+			models := s.agy.cached()
+			return models, len(models) == 0
+		}
+		return nil, true
+	})
 }
 
-func (s *CatalogService) driverOptions(claudeModels, codexModels, piModels, agyModels []ModelOption) []DriverOption {
-	return []DriverOption{
-		{ID: "claude", Label: "Claude Code CLI", Available: s.IsDriverAvailable("claude"), Models: withCLIDefault("claude", claudeModels), Efforts: SupportedEfforts("claude")},
-		{ID: "codex", Label: "OpenAI Codex CLI", Available: s.IsDriverAvailable("codex"), Models: withCLIDefault("codex", codexModels), Efforts: SupportedEfforts("codex")},
-		{ID: "pi", Label: "Pi (OpenRouter / Multi-Provider)", Available: s.IsDriverAvailable("pi"), Models: withCLIDefault("pi", piModels), Efforts: SupportedEfforts("pi")},
-		{ID: "agy", Label: "Antigravity (agy)", Available: s.IsDriverAvailable("agy"), Models: withCLIDefault("agy", agyModels), Efforts: SupportedEfforts("agy")},
+func (s *CatalogService) driverOptions(list func(string) ([]ModelOption, bool)) []DriverOption {
+	labels := map[string]string{
+		"claude": "Claude Code CLI", "codex": "OpenAI Codex CLI",
+		"pi": "Pi (OpenRouter / Multi-Provider)", "agy": "Antigravity (agy)",
 	}
+	drivers := make([]DriverOption, 0, len(labels))
+	for _, id := range s.cfg.EnabledDriverOrder() {
+		models, cold := list(id)
+		drivers = append(drivers, DriverOption{
+			ID: id, Label: labels[id], Available: s.IsDriverAvailable(id),
+			Models: withCLIDefault(id, models), Efforts: SupportedEfforts(id), CatalogCold: cold,
+		})
+	}
+	return drivers
 }
 
 // Defaults picks the runtimes a new project gets when it names none. It needs
 // only which binaries are installed and the Codex models cache. Instance
 // overrides are applied by the server after validating the selected role.
 func (s *CatalogService) Defaults() CatalogDefaults {
+	if s.cfg.IsDriverDisabled("codex") {
+		return s.defaults(nil)
+	}
 	return s.defaults(s.codex.load(false))
 }
 
@@ -480,6 +506,9 @@ func IsValidEffort(driver, effort string) bool {
 }
 
 func (s *CatalogService) cachedModelsForDriver(driver string) []ModelOption {
+	if s.cfg.IsDriverDisabled(driver) {
+		return nil
+	}
 	switch driver {
 	case "agy":
 		return s.agy.cached()
@@ -499,6 +528,9 @@ func (s *CatalogService) cachedModelsForDriver(driver string) []ModelOption {
 }
 
 func (s *CatalogService) SupportedModelEfforts(driver, modelName string) []string {
+	if s.cfg.IsDriverDisabled(driver) {
+		return nil
+	}
 	if driver == "claude" {
 		return supportedClaudeModelEfforts(modelName, func() claudeAliasDefaults {
 			return s.claude.load(s.cfg.ClaudeBin)

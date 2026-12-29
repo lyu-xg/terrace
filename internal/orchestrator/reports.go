@@ -335,7 +335,7 @@ func (o *Orchestrator) deliverCoordinatorReportsLocked(projectID string, replay 
 	var deliveryErr error
 	for _, id := range targets {
 		// A single failed recipient must not prevent other Coordinators from receiving reports.
-		if err := o.deliverCoordinatorReportLocked(id, replay); err != nil && !errors.Is(err, ErrGuardPaused) {
+		if err := o.deliverCoordinatorReportLocked(id, replay); err != nil && !errors.Is(err, ErrGuardPaused) && !errors.Is(err, ErrDriverUnavailable) {
 			deliveryErr = errors.Join(deliveryErr, fmt.Errorf("deliver reports to %s: %w", id, err))
 		}
 	}
@@ -436,7 +436,7 @@ func (o *Orchestrator) replayHandoffsLocked() error {
 			return err
 		}
 		for _, thread := range threads {
-			if err := o.replayChannelHeadLocked(&thread); err != nil {
+			if err := o.replayChannelHeadLocked(&thread); err != nil && !errors.Is(err, ErrDriverUnavailable) {
 				return err
 			}
 			if o.serverOwned[thread.ID] || thread.PendingRequest == nil || thread.PendingRequest.Status != "answering" {
@@ -445,7 +445,7 @@ func (o *Orchestrator) replayHandoffsLocked() error {
 			state := o.stateLocked(thread.ID)
 			if state.active == nil && !state.paused {
 				_, err := o.startNextLocked(&thread, state, nil)
-				if err != nil {
+				if err != nil && !errors.Is(err, ErrDriverUnavailable) {
 					return err
 				}
 			}

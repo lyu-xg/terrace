@@ -463,3 +463,25 @@ printf '%%s\n' '{"quota":{"a":{"remaining_fraction":0.5}}}'
 	_ = os.Remove(emptyFlag)
 	checkQuota(t, flakyReader.Snapshots(t.Context(), true)[3], "agy", "ok", "")
 }
+
+func TestDisabledDriverQuotas(t *testing.T) {
+	dir := t.TempDir()
+	probe := filepath.Join(dir, "probe")
+	fixtureFile(t, probe, "#!/bin/sh\n: > "+dir+"/ran\n", 0700)
+	r := NewQuotaReader(QuotaOptions{DisabledDrivers: []string{"claude", "pi", "agy"}, ClaudeBin: probe, AgyBin: probe, PiBin: probe, ClaudeProjects: dir, ClaudeStatusFile: probe, ClaudeQuotaDir: dir, CodexSessions: dir})
+	for _, quotas := range [][]Quota{r.CachedSnapshots(t.Context()), r.Snapshots(t.Context(), true), r.Snapshots(t.Context(), false)} {
+		if len(quotas) != 1 || quotas[0].Driver != "codex" {
+			t.Fatalf("unexpected quotas: %+v", quotas)
+		}
+	}
+	if r.claude.hasCachedSnapshot() || r.claudeActive.hasCachedSnapshot() || r.agy.hasCachedSnapshot() {
+		t.Fatal("disabled provider filled a cache")
+	}
+	if _, err := os.Stat(filepath.Join(dir, "ran")); !os.IsNotExist(err) {
+		t.Fatal("ran a disabled quota probe")
+	}
+	none := NewQuotaReader(QuotaOptions{DisabledDrivers: []string{"codex", "claude", "pi", "agy"}})
+	if got := none.Snapshots(t.Context(), true); got == nil || len(got) != 0 {
+		t.Fatalf("want empty JSON array, got %#v", got)
+	}
+}

@@ -742,7 +742,10 @@ import { invalidateCacheRead, isFresh } from "./freshness.js";
       const { type, data, epoch, seq } = msg;
       if (type === "pong" || type === "ws.pong") return;
       if (type === "ws.hello") {
-        if (state.lastWsEpoch && state.approvalDecisions) void refreshBridges().then(() => {
+        if (state.lastWsEpoch && data?.epoch && state.lastWsEpoch !== data.epoch) {
+          // A new server process can have a different driver policy.
+          void loadMeta({ showToast: false });
+        } else if (state.lastWsEpoch && state.approvalDecisions) void refreshBridges().then(() => {
           for (const pane of Object.values(conversationPanes)) {
             if (getActiveThread(pane)?.bridge_id) renderChatHeader(pane);
           }

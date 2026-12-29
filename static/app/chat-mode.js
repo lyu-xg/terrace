@@ -372,7 +372,7 @@ import { chatListRender, chatListWire, chatListCloseMenu } from "./chat-sidebar.
   }
 
   function chatModeEmptyChat() {
-    return state.chat.threads.find((thread) => !(thread.message_count > 0) && !thread.is_running &&
+    return state.chat.threads.find((thread) => state.chat.capabilities?.[thread.driver]?.chat_supported && !(thread.message_count > 0) && !thread.is_running &&
       !(state.messagesByThread[thread.id] || []).length) || null;
   }
 
@@ -399,12 +399,13 @@ import { chatListRender, chatListWire, chatListCloseMenu } from "./chat-sidebar.
             return;
           }
           const active = findThread(state.chat.activeId);
-          const runtime = active ? { driver: active.driver, model: active.model, effort: active.effort } : {};
+          const runtime = active && state.chat.capabilities?.[active.driver]?.chat_supported
+            ? { driver: active.driver, model: active.model, effort: active.effort } : {};
           let res;
           try {
             res = await apiJson("/api/chats", { method: "POST", body: JSON.stringify(runtime) });
           } catch (err) {
-            if (!active || !err.status || err.status >= 500) throw err;
+            if (!runtime.driver || !err.status || err.status >= 500) throw err;
             res = await apiJson("/api/chats", { method: "POST", body: JSON.stringify({}) });
           }
           thread = chatModeUpsert(res.thread);

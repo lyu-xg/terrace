@@ -112,7 +112,7 @@ func (o *Orchestrator) applyChatPatch(t *model.ChatThread, p ChatPatch) error {
 	if len(t.Title) > 1024 || len(t.Model) > 256 || strings.HasPrefix(t.Model, "-") || strings.ContainsAny(t.Model, "\x00\r\n") {
 		return ErrChatInput
 	}
-	if !cap.Supported || o.isDriverAvailable != nil && !o.isDriverAvailable(t.Driver) {
+	if o.driverDisabled(t.Driver) || !cap.Supported || o.isDriverAvailable != nil && !o.isDriverAvailable(t.Driver) {
 		return ErrDriverUnavailable
 	}
 	if !o.isValidEffort(t.Driver, t.Model, t.Effort) {

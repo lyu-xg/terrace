@@ -343,10 +343,12 @@ function element(tag) {
 const render = new Function("document", "tr", src.replace(/^(import|export) .*$/gm, "") +
   "\nreturn renderCapabilities;")({createElement: element}, key => key);
 const panel = element("div");
-render(panel, {drivers: [], skills: [], secret_guard: {mode: "block"}, mcp_tools: [
+render(panel, {drivers: [{id:"codex",label:"Codex",available:true,model_count:2}], skills: [], secret_guard: {mode: "block"}, mcp_tools: [
   {name: "list_worker_runtimes", role: "coordinator", description: "Cached models"},
   {name: "update_plan", role: "worker", description: "Plan"},
 ]});
+const driverList = panel.children.flatMap(node => node.children).find(node => node.className === "cap-drivers");
+assert.deepStrictEqual(driverList.children.map(row => row.firstElementChild.textContent), ["Codex"]);
 const section = panel.children.at(-1);
 const buttons = section.children.find(node => node.className === "cap-roles").children;
 const names = () => section.children.at(-1).children.map(row => row.firstElementChild.textContent);
@@ -4509,11 +4511,31 @@ assert.ok(pickerNodes["runtime-picker-tabs"].innerHTML.includes('data-driver="cl
 assert.ok(!pickerNodes["runtime-picker-hint"].textContent.includes("Agy"), "install hint must not mention Agy");
 assert.ok(pickerNodes["runtime-picker-hint"].textContent.includes("Codex"), "install hint still covers unavailable public drivers");
 
+// A historical thread may have a driver that the server no longer offers.
+state.catalog.drivers.shift();
+state.threads[0].model = "old-model";
+openRuntimePicker(pane);
+assert.equal(pane.runtimePicker.driverId, "pi");
+assert.doesNotMatch(pickerNodes["runtime-picker-tabs"].innerHTML, /claude/i);
+assert.doesNotMatch(pickerNodes["runtime-picker-hint"].textContent, /claude/i);
+assert.equal(formatRuntimeTriggerLabel("claude", "old-model", "", state.threads[0]).label, i18n.t("usage.unavailable"));
+renderProjectRuntimeFields({coordinator_driver:"claude", coordinator_model:"old-model", worker_driver:"pi"});
+assert.equal(elems["pf-coord-driver"].value, "");
+assert.equal(elems["pf-coord-model"].options.length, 0);
+assert.ok(!elems["pf-coord-driver"].options.some(o => /claude/i.test(o.textContent)));
+const quotas = sandbox.window.helpers.renderUsageQuotas([{driver:"codex", meters:[], status:"ok"}]);
+assert.match(quotas, /data-driver="codex"/);
+assert.doesNotMatch(quotas, /claude/i);
+
 state.threads = [{ id: "thr_2", driver: "agy", model: "", effort: "" }];
 pane.activeThreadId = "thr_2";
 openRuntimePicker(pane);
 assert.ok(pickerNodes["runtime-picker-tabs"].innerHTML.includes('data-driver="agy"'), "active agy thread keeps agy tab visible");
 assert.ok(!pickerNodes["runtime-picker-hint"].textContent.includes("Agy"), "active unavailable agy thread must not emit Agy install nag");
+state.catalog.drivers = [];
+renderProjectRuntimeFields(null);
+assert.equal(saveBtn.disabled, true);
+assert.doesNotMatch(insertedNotice.textContent, /claude/i);
 """)
 
     def test_docx_preview_helpers_via_node(self) -> None:
@@ -10425,7 +10447,6 @@ const helpers = [
   "sanitizeBootSnapshotThread",
   "defaultCoordinator",
   "ownerCoordinator",
-  "sanitizeBootSnapshotCatalog",
   "buildBootSnapshot",
   "serializeBootSnapshot",
   "readBootSnapshot",
@@ -10601,6 +10622,7 @@ assert.ok(Buffer.byteLength(serialized, "utf8") <= fns.BOOT_SNAPSHOT_MAX_BYTES);
 const parsed = JSON.parse(serialized);
 assert.equal(parsed.version, 1);
 assert.equal(parsed.user, "alice");
+assert.equal(parsed.catalog, undefined, "runtime choices require current server metadata");
 assert.equal(parsed.projects[0].running_count, undefined);
 assert.equal(parsed.projects[0].needs_input_count, undefined);
 assert.equal(parsed.threads.length, 3, "Threads from other projects must be filtered out");

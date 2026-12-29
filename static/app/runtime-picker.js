@@ -171,6 +171,10 @@ import { closeWorkerGitMenu } from "./git-bar.js";
   }
 
   function formatRuntimeTriggerLabel(driver, model, effort, thread) {
+    if (thread && !findCatalogDriver(driver, thread)) {
+      const label = tr("usage.unavailable");
+      return { modelName: label, activeEffort: "", effortLabel: "", label, missing: true };
+    }
     const found = findCatalogModel(driver, model ?? "", thread);
     const modelName = formatRuntimeModelName(driver, model ?? "", found);
     if (found && isGroupedEffortModel(found.model)) {
@@ -200,12 +204,12 @@ import { closeWorkerGitMenu } from "./git-bar.js";
       return;
     }
     const { driver, model, effort } = composerRuntime(thread);
-    const { modelName, activeEffort, effortLabel, label } = formatRuntimeTriggerLabel(driver, model, effort, thread);
+    const { modelName, activeEffort, effortLabel, label, missing } = formatRuntimeTriggerLabel(driver, model, effort, thread);
     const available = runtimeDrivers(thread).some((entry) => entry.available !== false);
     const draftOnly = isThreadRunning(thread) || Boolean(state.composerOptionsByThread[thread.id]);
-    trigger.dataset.driver = driver;
+    trigger.dataset.driver = missing ? "" : driver;
     trigger.dataset.effort = activeEffort;
-    trigger.querySelector(".runtime-picker-driver").textContent = `${runtimeName(driver)} · `;
+    trigger.querySelector(".runtime-picker-driver").textContent = missing ? "" : `${runtimeName(driver)} · `;
     trigger.querySelector(".runtime-picker-model").textContent = modelName;
     const effortBadge = trigger.querySelector(".runtime-picker-effort-badge");
     if (effortBadge) {

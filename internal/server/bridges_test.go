@@ -29,6 +29,7 @@ func TestBridgeReassignment(t *testing.T) {
 
 func TestBridgeAdminHTTP(t *testing.T) {
 	f := setup(t, func(cfg *config.Config) {
+		cfg.DisabledDrivers = []string{"pi"}
 		cfg.RequireSSO = true
 		cfg.TrustedProxies = []string{"127.0.0.1/32"}
 		cfg.ExpectedOrigin = "https://test.example"
@@ -52,9 +53,16 @@ func TestBridgeAdminHTTP(t *testing.T) {
 	device, err := f.store.RedeemBridgePairing("runner", "runner", "device-key")
 	must(t, err)
 	_, err = f.store.ConnectBridge(device, "v1.4.0", model.BridgeCapabilities{
-		SupportsLocalWorkspace: true, Drivers: []model.BridgeDriverCapability{{Name: "claude", LoggedIn: true}},
+		SupportsLocalWorkspace: true, Drivers: []model.BridgeDriverCapability{{Name: "claude", LoggedIn: true}, {Name: "pi", LoggedIn: true}},
 	})
 	must(t, err)
+	for _, path := range []string{"/api/bridges", "/api/bridges/" + device} {
+		raw, _ := f.raw("GET", path, nil, auth, 200)
+		if strings.Contains(string(raw), "\"pi\"") || !strings.Contains(string(raw), "\"claude\"") {
+			t.Fatalf("unexpected bridge options on %s", path)
+		}
+	}
+	f.raw("POST", "/api/projects/"+p.ID+"/threads", strings.NewReader(`{"title":"Blocked","driver":"pi","auto_start":false,"bridge_id":"`+device+`"}`), auth, 400)
 	data, _ = f.raw("POST", "/api/projects/"+p.ID+"/threads", strings.NewReader(`{"title":"Remote","driver":"claude","auto_start":false,"bridge_id":"`+device+`"}`), auth, 200)
 	remote := decodeResponse[reviewThreadResult](t, data).Thread
 	eq(t, remote.BridgeID, device)

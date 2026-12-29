@@ -20,6 +20,9 @@ func (o *Orchestrator) forkSourceLocked(id string) (*model.Thread, error) {
 	if err != nil {
 		return nil, err
 	}
+	if o.driverDisabled(t.Driver) {
+		return nil, ErrDriverUnavailable
+	}
 	if t.Role != "coordinator" || t.Status == "resolved" {
 		return nil, ErrInvalidForkSource
 	}

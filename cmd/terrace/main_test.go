@@ -2,6 +2,7 @@ package main
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"net"
 	"net/http"
@@ -10,6 +11,8 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/lyu-xg/terrace/internal/config"
 )
 
 func TestNonLoopbackRequiresExplicitOptIn(t *testing.T) {
@@ -175,5 +178,68 @@ func TestFederationStartup(t *testing.T) {
 		}
 	case <-time.After(10 * time.Second):
 		t.Fatal("shutdown did not finish")
+	}
+}
+
+func TestDisabledDriverServeCatalog(t *testing.T) {
+	for _, key := range []string{"BRIDGE_LISTEN", "BRIDGE_SOCKET", "ORIGIN", "FEDERATION_ENABLED", "DETACHED_TURNS", "STATIC_DIR", "UNIX_SOCKET"} {
+		t.Setenv("TERRACE_"+key, "")
+	}
+	t.Setenv("HOME", t.TempDir())
+	t.Setenv("TERRACE_DISABLE_DRIVERS", " Claude , PI ")
+	t.Setenv("TERRACE_REQUIRE_SSO", "0")
+	t.Setenv("CODEX_BIN", "/bin/sh")
+	args := []string{"--data-dir", t.TempDir(), "--port", "0", "--disable-driver", "AGY,pi", "--disable-driver=agy"}
+	ctx, cancel := context.WithTimeout(t.Context(), 60*time.Second)
+	defer cancel()
+	ready := make(chan net.Addr, 1)
+	done := make(chan error, 1)
+	go func() {
+		done <- serveWithOverrides(ctx, args, &serveOverrides{OnReady: func(addr net.Addr) { ready <- addr }})
+	}()
+	select {
+	case err := <-done:
+		t.Fatalf("exited before ready: %v", err)
+	case <-ctx.Done():
+		t.Fatal(ctx.Err())
+	case addr := <-ready:
+		defer func() {
+			cancel()
+			if err := <-done; err != nil {
+				t.Error(err)
+			}
+		}()
+		res, err := (&http.Client{Timeout: 5 * time.Second}).Get("http://" + addr.String() + "/api/meta")
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer res.Body.Close()
+		var meta struct{ Catalog config.ModelCatalog }
+		if err := json.NewDecoder(res.Body).Decode(&meta); err != nil {
+			t.Fatal(err)
+		}
+		if len(meta.Catalog.Drivers) != 1 || meta.Catalog.Drivers[0].ID != "codex" || meta.Catalog.Defaults.CoordinatorDriver != "codex" {
+			t.Fatalf("wrong serve catalog: %+v", meta.Catalog)
+		}
+	}
+}
+
+func TestDisableDriverStartup(t *testing.T) {
+	t.Setenv("TERRACE_DISABLE_DRIVERS", " Claude , PI ")
+	cfg := config.LoadSettings()
+	err := serveWithOverrides(t.Context(), []string{"--disable-driver", "Pi, AGY", "--disable-driver=claude", "unexpected"}, &serveOverrides{Config: cfg})
+	if err == nil || !strings.Contains(err.Error(), "unexpected argument") || strings.Join(cfg.DisabledDrivers, ",") != "claude,pi,agy" {
+		t.Fatalf("combined flags: %v, %v", cfg.DisabledDrivers, err)
+	}
+	for _, raw := range []string{"unknown", "pi,", ""} {
+		if err := serve([]string{"--disable-driver", raw, "unexpected"}); err == nil || !strings.Contains(err.Error(), "invalid disabled driver") {
+			t.Fatalf("serve flag %q: %v", raw, err)
+		}
+	}
+	t.Setenv("TERRACE_DISABLE_DRIVERS", "invalid")
+	for _, args := range [][]string{{"serve", "unexpected"}, {"exec", "--help"}} {
+		if err := run(args); err == nil || !strings.Contains(err.Error(), "invalid disabled driver") {
+			t.Fatalf("%v: %v", args, err)
+		}
 	}
 }

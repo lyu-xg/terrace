@@ -695,13 +695,21 @@ func (s *Server) meta(_ http.ResponseWriter, r *http.Request) (any, error) {
 	return response{
 		"user": user, "sub": sub, "catalog": catalog, "chat_capabilities": s.chatCapabilities(),
 		"default_unavailable": unavailable,
-		"efforts":             config.AllSupportedEfforts(),
+		"efforts":             catalogEfforts(catalog),
 		"voice_input":         s.voiceInputAvailable(),
 		"federation_enabled":  s.federation != nil,
 		"federation_admin":    federationErr == nil,
 		"housekeeping":        s.isInstanceOwner(r, instanceOwnerSubject()),
 		"approval_decisions":  approvalErr == nil, "web_push": pushErr == nil, "file_scope": s.cfg.FileScope, "unrestricted_agents": s.cfg.UnrestrictedAgents, "bulk_resolve": true, "project_repos": true, "branch_review": true,
 	}, nil
+}
+
+func catalogEfforts(catalog config.ModelCatalog) map[string][]string {
+	efforts := make(map[string][]string, len(catalog.Drivers))
+	for _, driver := range catalog.Drivers {
+		efforts[driver.ID] = driver.Efforts
+	}
+	return efforts
 }
 
 func (s *Server) getConfig(_ http.ResponseWriter, r *http.Request) (any, error) {
@@ -712,7 +720,7 @@ func (s *Server) getConfig(_ http.ResponseWriter, r *http.Request) (any, error) 
 	}
 	return response{
 		"catalog":             catalog,
-		"efforts":             config.AllSupportedEfforts(),
+		"efforts":             catalogEfforts(catalog),
 		"voice_input":         s.voiceInputAvailable(),
 		"file_scope":          s.cfg.FileScope,
 		"unrestricted_agents": s.cfg.UnrestrictedAgents,

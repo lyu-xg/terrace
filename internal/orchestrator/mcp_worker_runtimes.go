@@ -40,7 +40,7 @@ func (o *Orchestrator) listWorkerRuntimes(ctx context.Context, project *model.Pr
 	drivers := []config.DriverOption{}
 	if o.cachedDrivers != nil {
 		for _, d := range o.cachedDrivers() {
-			if (filter == "" || d.ID == filter) && (all || d.Available) {
+			if !o.driverDisabled(d.ID) && (filter == "" || d.ID == filter) && (all || d.Available) {
 				d.ReadOnlySandbox = driverReadOnlyHardness(d.ID)
 				drivers = append(drivers, d)
 			}
@@ -59,19 +59,23 @@ func (o *Orchestrator) listWorkerRuntimes(ctx context.Context, project *model.Pr
 			}
 			caps := []model.BridgeDriverCapability{}
 			for _, d := range b.Capabilities.Drivers {
-				if filter == "" || filter == d.Name {
+				if !o.driverDisabled(d.Name) && (filter == "" || filter == d.Name) {
 					caps = append(caps, d)
 				}
 			}
 			bridges = append(bridges, map[string]any{"id": b.ID, "name": b.Name, "status": b.Status, "mode": b.Mode, "supports_local_workspace": b.Capabilities.SupportsLocalWorkspace, "drivers": caps})
 		}
 	}
+	driver, name, effort := project.WorkerDriver, project.WorkerModel, project.WorkerEffort
+	if o.driverDisabled(driver) {
+		driver, name, effort = "", "", ""
+	}
 	result := map[string]any{
 		"bridges": bridges,
 		"drivers": drivers, "repos": repos,
 		"project_defaults": map[string]any{
-			"default_bridge_id": project.DefaultBridgeID, "worker_driver": project.WorkerDriver, "worker_model": project.WorkerModel,
-			"worker_effort": project.WorkerEffort, "worker_fallback_enabled": project.WorkerFallback.Enabled,
+			"default_bridge_id": project.DefaultBridgeID, "worker_driver": driver, "worker_model": name,
+			"worker_effort": effort, "worker_fallback_enabled": project.WorkerFallback.Enabled,
 			"check_cmd_configured": strings.TrimSpace(project.CheckCmd) != "",
 		},
 	}
@@ -124,7 +128,7 @@ func (o *Orchestrator) workerBridge(p *model.Project, selector string) (string, 
 }
 
 // The stdio schema is built before the Coordinator chooses a host. Keep
-// remote drivers selectable even when the local binary is disabled.
+// remote drivers selectable even when the local binary is missing.
 func (o *Orchestrator) workerDriverChoices(projectID string) []string {
 	choices := o.availableDrivers()
 	if o.bridgeDB != nil {
@@ -134,7 +138,7 @@ func (o *Orchestrator) workerDriverChoices(projectID string) []string {
 				continue
 			}
 			for _, d := range b.Capabilities.Drivers {
-				if d.LoggedIn && !slices.Contains(choices, d.Name) {
+				if d.LoggedIn && !o.driverDisabled(d.Name) && !slices.Contains(choices, d.Name) {
 					choices = append(choices, d.Name)
 				}
 			}

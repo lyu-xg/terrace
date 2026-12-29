@@ -62,11 +62,17 @@ func run(args []string) error {
 			}
 			ctx, cancel := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 			defer cancel()
-			cfg := config.Load()
+			cfg := config.LoadSettings()
 			// The supervisor path is <data-dir>/turns/<turn-id>. The
 			// parent may have overridden the data directory with a flag.
 			cfg.SetDataDir(filepath.Dir(filepath.Dir(filepath.Clean(args[1]))))
-			return runner.Supervise(ctx, args[1], supervisorVersion(), driver.NewRegistry(cfg).Get)
+			return runner.Supervise(ctx, args[1], supervisorVersion(), func(name string) (model.AgentDriver, error) {
+				if cfg.IsDriverDisabled(name) {
+					return nil, orchestrator.ErrDriverUnavailable
+				}
+				cfg.ResolveDriverBinaries([]string{name})
+				return driver.NewRegistry(cfg).Get(name)
+			})
 		case "guard-turn":
 			if len(args) != 1 {
 				return errors.New("guard-turn takes no arguments")
@@ -188,9 +194,13 @@ func serveWithOverrides(ctx context.Context, args []string, overrides *serveOver
 	if overrides != nil && overrides.Config != nil {
 		cfg = overrides.Config
 	} else {
-		cfg = config.Load()
+		cfg = config.LoadSettings()
 	}
 	flags := flag.NewFlagSet("terrace serve", flag.ContinueOnError)
+	flags.Func("disable-driver", "exclude drivers (comma-separated, repeatable)", func(raw string) error {
+		cfg.DisableDrivers(raw)
+		return nil
+	})
 	host := flags.String("host", "127.0.0.1", "TCP listen address")
 	port := flags.Int("port", 8088, "TCP listen port (0 selects a free port)")
 	uds := flags.String("uds", "", "listen on a Unix-domain socket")
@@ -212,6 +222,12 @@ func serveWithOverrides(ctx context.Context, args []string, overrides *serveOver
 			return nil
 		}
 		return err
+	}
+	if err := cfg.ValidateDisabledDrivers(); err != nil {
+		return err
+	}
+	if overrides == nil || overrides.Config == nil {
+		cfg.ResolveDriverBinaries(config.CatalogDriverOrder())
 	}
 	if flags.NArg() != 0 {
 		return fmt.Errorf("unexpected argument %q", flags.Arg(0))
@@ -374,6 +390,7 @@ func serveWithOverrides(ctx context.Context, args []string, overrides *serveOver
 		ApprovalCards: approvalCards,
 		TurnRunner:    turnRunner, LaunchDetachedTurns: config.EnvBool("TERRACE_DETACHED_TURNS"),
 		Drivers:               driverGetter,
+		IsDriverDisabled:      cfg.IsDriverDisabled,
 		IsDriverAvailable:     cfg.IsDriverAvailable,
 		DefaultModelForDriver: defaultModelForDriver,
 		ResolveDriver:         resolveDriver,
@@ -427,7 +444,9 @@ func serveWithOverrides(ctx context.Context, args []string, overrides *serveOver
 			<-pushDone
 		}()
 	}
-	cfg.PrefetchAgyModels()
+	if !cfg.IsDriverDisabled("agy") {
+		cfg.PrefetchAgyModels()
+	}
 	if err := orch.StartHubServer(); err != nil {
 		stopCtx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 		defer cancel()

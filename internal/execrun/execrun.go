@@ -234,6 +234,12 @@ func Run(ctx context.Context, opts Options) (*Result, error) {
 	if cfg == nil {
 		cfg = config.Load()
 	}
+	if err := cfg.ValidateDisabledDrivers(); err != nil {
+		return nil, err
+	}
+	if cfg.IsDriverDisabled(opts.Driver) || cfg.IsDriverDisabled(opts.WorkerDriver) {
+		return nil, errors.New("requested agent driver is disabled")
+	}
 	fileScope := strings.ToLower(strings.TrimSpace(opts.FileScope))
 	if fileScope == "" {
 		fileScope = cfg.FileScope
@@ -302,9 +308,9 @@ func Run(ctx context.Context, opts Options) (*Result, error) {
 	defer lock.Close()
 
 	// Wire driver availability, catalog, and registry.
-	isAvailable := opts.IsAvailable
-	if isAvailable == nil {
-		isAvailable = cfg.IsDriverAvailable
+	isAvailable := cfg.IsDriverAvailable
+	if opts.IsAvailable != nil {
+		isAvailable = func(name string) bool { return !cfg.IsDriverDisabled(name) && opts.IsAvailable(name) }
 	}
 	defaultModel := opts.DefaultModel
 	if defaultModel == nil {
@@ -373,6 +379,7 @@ func Run(ctx context.Context, opts Options) (*Result, error) {
 			HeadlessPersona: opts.Persona,
 		},
 		Drivers:               driverGetter,
+		IsDriverDisabled:      cfg.IsDriverDisabled,
 		IsDriverAvailable:     isAvailable,
 		DefaultModelForDriver: defaultModel,
 		CachedDrivers:         cfg.CachedDrivers,
@@ -935,7 +942,7 @@ func resolveDriverAndModel(requestedDriver, requestedModel string, isCoordinator
 		}
 	}
 	if d == "" {
-		return "", "", errors.New("no supported agent CLI found (install and authenticate a supported CLI: claude, codex, or pi, or pass --driver)")
+		return "", "", errors.New("no supported agent CLI found (install and authenticate an enabled CLI or pass --driver)")
 	}
 	if !setup.isAvailable(d) {
 		return "", "", fmt.Errorf("agent driver is unavailable: %s", d)
@@ -1269,6 +1276,9 @@ func patchStandaloneThread(orch *orchestrator.Orchestrator, target *model.Thread
 			patch.Model = &m
 			needsPatch = true
 		}
+	}
+	if !setup.isAvailable(targetDriver) {
+		return nil, fmt.Errorf("agent driver is unavailable: %s", targetDriver)
 	}
 	if setup.explicitEffort {
 		if !config.IsValidModelEffort(targetDriver, targetModel, setup.effort) {

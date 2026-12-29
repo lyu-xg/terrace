@@ -24,7 +24,11 @@ func runExec(args []string, stdin io.Reader, stdout, stderr io.Writer) error {
 }
 
 func runExecWithOverrides(args []string, stdin io.Reader, stdout, stderr io.Writer, customize func(*execrun.Options)) error {
-	cfg := config.Load()
+	cfg := config.LoadSettings()
+	if err := cfg.ValidateDisabledDrivers(); err != nil {
+		return err
+	}
+	cfg.ResolveDriverBinaries(config.CatalogDriverOrder())
 	flags := flag.NewFlagSet("terrace exec", flag.ContinueOnError)
 	flags.SetOutput(stderr)
 	flags.Usage = func() {

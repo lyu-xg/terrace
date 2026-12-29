@@ -17,12 +17,12 @@ import {
       opt.textContent = opt.disabled ? tr("project.driverUnavailable", { label: d.label }) : d.label;
       selectEl.appendChild(opt);
     }
-    selectEl.value = selectedDriver ?? "";
+    selectEl.value = state.catalog.drivers.some(d => d.id === selectedDriver) ? selectedDriver : "";
   }
 
   function populateModelSelect(selectEl, driverId, selectedModel, { resolveVariant = false } = {}) {
-    const drv = (state.catalog.drivers || []).find((d) => d.id === driverId) || state.catalog.drivers[0];
-    const models = drv ? drv.models : [];
+    const drv = (state.catalog.drivers || []).find((d) => d.id === driverId);
+    const models = drv?.models || [];
     const matched = resolveVariant && selectedModel ? findCatalogModel(drv?.id || driverId, selectedModel) : null;
     const effectiveModel = matched ? matched.model.id : selectedModel;
     selectEl.innerHTML = "";
@@ -37,7 +37,7 @@ import {
       }
       selectEl.appendChild(opt);
     }
-    if (effectiveModel && !found) {
+    if (drv && effectiveModel && !found) {
       const opt = document.createElement("option");
       opt.value = effectiveModel;
       opt.textContent = effectiveModel;

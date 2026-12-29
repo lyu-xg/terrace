@@ -13,6 +13,7 @@ import (
 	"reflect"
 	"slices"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -781,4 +782,66 @@ func TestChatCapabilitiesRejected(t *testing.T) {
 		return nil, nil
 	})
 	h.dispatch(t.Context(), []byte(`{"token":"legacy","tool":"read_board","args":{}}`))
+}
+
+func TestDisabledDriverSchemasConcurrent(t *testing.T) {
+	var tokens TokenRegistry
+	path := filepath.Join(shortSocketDir(t), "hub.sock")
+	h := NewHubServer(path, &tokens, func(context.Context, Identity, string, map[string]any) (any, error) {
+		t.Error("driver discovery dispatched a tool")
+		return nil, nil
+	})
+	h.AvailableDrivers = func(project string) []string {
+		if project == "remote" {
+			return []string{"codex", "pi"}
+		}
+		return []string{"codex"}
+	}
+	h.LocalAvailableDrivers = func() []string { return []string{"codex"} }
+	if err := h.Start(); err != nil {
+		t.Fatal(err)
+	}
+	defer h.Close()
+	check := func(env bridgeEnv, workers, local []string) {
+		count := 0
+		verify := func(prop toolProperty, want []string) {
+			count++
+			if !slices.Equal(prop.Enum, want) || len(want) == 0 && prop.Description == "" {
+				t.Errorf("got %+v, want %v", prop, want)
+			}
+		}
+		for _, tool := range env.toolsForRole() {
+			props := tool.InputSchema.Properties
+			switch tool.Name {
+			case "spawn_worker_thread":
+				verify(props["driver"], workers)
+			case "compare_workers":
+				verify(props["candidates"].Items.Properties["driver"], workers)
+			case "create_project_task":
+				for _, role := range []string{"writer", "reviewer"} {
+					verify(props[role].Properties["driver"], local)
+				}
+			}
+		}
+		if count != 4 {
+			t.Errorf("missing schemas: %d", count)
+		}
+	}
+	var wg sync.WaitGroup
+	for _, project := range []string{"remote", "local"} {
+		env := bridgeEnv{role: "coordinator", socketPath: path, token: tokens.Issue(project, "thread", "coordinator")}
+		for range 8 {
+			wg.Go(func() { check(env, h.AvailableDrivers(project), h.LocalAvailableDrivers()) })
+		}
+	}
+	wg.Wait()
+	check(bridgeEnv{role: "coordinator", socketPath: path, token: "revoked"}, nil, nil)
+	if len(taskRuntime.Properties["driver"].Enum) != 0 {
+		t.Fatal("changed global task template")
+	}
+	for _, tool := range coordinatorTools {
+		if tool.Name == "compare_workers" && len(tool.InputSchema.Properties["candidates"].Items.Properties["driver"].Enum) != 0 {
+			t.Fatal("changed global comparison template")
+		}
+	}
 }

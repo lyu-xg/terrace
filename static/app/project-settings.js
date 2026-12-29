@@ -64,7 +64,7 @@ import { isGroupedEffortModel, findCatalogModel, groupedVariantEffort, formatRun
   }
 
   function hasNoInstalledDrivers() {
-    return state.catalog.drivers.length > 0 && state.catalog.drivers.every((driver) => driver.available === false);
+    return state.catalog.drivers.every((driver) => driver.available === false);
   }
 
   function setWorkspaceCreationPending(pending) {
@@ -224,7 +224,7 @@ import { isGroupedEffortModel, findCatalogModel, groupedVariantEffort, formatRun
         };
         remove.onclick = () => { row.remove(); section.dataset.changed = "1"; };
       }
-      const runtimes = policy?.runtimes || [];
+      const runtimes = (policy?.runtimes || []).filter(r => state.catalog.drivers.some(d => d.id === r.driver));
       while (list.children.length > runtimes.length) list.lastElementChild.remove();
       runtimes.forEach(addRow);
       add.onclick = () => { addRow(); section.dataset.changed = "1"; };
@@ -268,9 +268,12 @@ import { isGroupedEffortModel, findCatalogModel, groupedVariantEffort, formatRun
 
   function renderProjectRole(project, role, prefix = "pp") {
     const defaults = state.catalog.defaults || {};
-    const [driver, model] = project
-      ? [project[`${role}_driver`], project[`${role}_model`]]
-      : availableRuntime(defaults[`${role}_driver`], defaults[`${role}_model`]);
+    const savedDriver = project?.[`${role}_driver`];
+    const [driver, model] = !project
+      ? availableRuntime(defaults[`${role}_driver`], defaults[`${role}_model`])
+      : state.catalog.drivers.some(d => d.id === savedDriver)
+        ? [savedDriver, project[`${role}_model`]]
+        : ["", ""];
     const match = driver && findCatalogModel(driver, model);
     const savedEffort = (project || defaults)[`${role}_effort`];
     const effort = match && isGroupedEffortModel(match.model)
@@ -1291,6 +1294,9 @@ function bindHeartbeats(session) {
   const trigger = $("heartbeat-trigger");
   const seconds = $("heartbeat-seconds");
   const driver = $("heartbeat-driver");
+  driver.replaceChildren(new Option(tr("heartbeat.go"), ""),
+    ...state.catalog.drivers.filter(d => ["codex", "claude", "pi"].includes(d.id) && d.available !== false)
+      .map(d => new Option(d.id, d.id)));
   const model = $("heartbeat-model");
   const root = `/api/projects/${encodeURIComponent(session.id)}/schedules`;
   let editing = null, seq = 0, busy = false;

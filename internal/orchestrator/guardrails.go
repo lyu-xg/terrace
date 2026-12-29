@@ -368,6 +368,9 @@ func (o *Orchestrator) guardAdmissionLocked(thread *model.Thread, s *threadState
 // guardPolicyLocked uses the last refreshed usage snapshot without reserving
 // a turn. Pipeline admission may precede creation of its target worker.
 func (o *Orchestrator) guardPolicyLocked(projectID, threadID, driver string, direct bool) error {
+	if o.driverDisabled(driver) {
+		return ErrDriverUnavailable
+	}
 	g := &o.guards
 	p := g.status.Policy
 	if p.budgets() {

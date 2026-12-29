@@ -33,6 +33,7 @@ func (s *Server) usageLedgerTimeout() time.Duration {
 
 func hostQuotaReader(cfg *config.Config) *usage.QuotaReader {
 	opts := usage.QuotaOptions{
+		DisabledDrivers:  cfg.DisabledDrivers,
 		TempDir:          cfg.TempDir(),
 		AgyBin:           cfg.AgyBin,
 		PiBin:            cfg.PiBin,

@@ -96,6 +96,9 @@ func (o *Orchestrator) AssignBridge(thread, id string) (*model.BridgeWorker, err
 		return nil, ErrBranchBusy
 	}
 	if id != "" {
+		if o.driverDisabled(t.Driver) {
+			return nil, ErrDriverUnavailable
+		}
 		if strings.HasPrefix(t.ID, "thr_stage_") {
 			return nil, fmt.Errorf("%w: project task workers require a server worktree", model.ErrTaskConflict)
 		}
@@ -155,7 +158,7 @@ func (o *Orchestrator) availableBridgeLocked(bt *bridgeTurn) (*model.AgentBridge
 	if bt.thread.Role != "worker" || !allowedProject(b, bt.thread.ProjectID) {
 		return nil, errors.New("project not allowed")
 	}
-	if !b.Capabilities.Supports(bt.thread.Driver, bt.thread.Model, bt.thread.Effort) || !supportsWorkspace(b, bt.thread) {
+	if o.driverDisabled(bt.thread.Driver) || !b.Capabilities.Supports(bt.thread.Driver, bt.thread.Model, bt.thread.Effort) || !supportsWorkspace(b, bt.thread) {
 		return nil, ErrBridgeRuntime
 	}
 	if o.bridgeAtCapacityLocked(b, bt) {

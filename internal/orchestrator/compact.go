@@ -34,6 +34,9 @@ func (o *Orchestrator) compactThread(parent context.Context, id, focus string, i
 	if err != nil {
 		return nil, err
 	}
+	if o.driverDisabled(t.Driver) {
+		return nil, ErrDriverUnavailable
+	}
 	if idle != nil {
 		_, threadPaused := o.guards.open[id]
 		_, timingPaused := o.guards.open["timing:"+id]
@@ -119,6 +122,9 @@ func (o *Orchestrator) distill(ctx context.Context, t model.Thread, focus string
 	name, modelName, effort := t.Driver, t.Model, t.Effort
 	if n := t.RuntimeNotice; n != nil && n.Selected != nil {
 		name, modelName, effort = n.Selected.Driver, n.Selected.Model, n.Selected.Effort
+	}
+	if o.driverDisabled(name) {
+		return "", ErrDriverUnavailable
 	}
 	driver, err := o.drivers(name)
 	if err != nil || driver == nil {

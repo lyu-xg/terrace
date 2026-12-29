@@ -23,7 +23,7 @@ func isolatedEnv(t *testing.T) string {
 	for _, key := range []string{
 		"DATA_DIR", "STATIC_DIR", "UNIX_SOCKET", "SCAN_ROOT", "FILE_SCOPE", "UNRESTRICTED_AGENTS",
 		"REQUIRE_SSO", "AUTH_USER_HEADER", "AUTH_SUB_HEADER", "ORIGIN",
-		"ALLOW_LOCAL_SSO", "TRUSTED_PROXIES",
+		"ALLOW_LOCAL_SSO", "TRUSTED_PROXIES", "DISABLE_DRIVERS",
 	} {
 		t.Setenv("TERRACE_"+key, "")
 	}
@@ -1697,5 +1697,58 @@ func TestPipelineCatalogColdAndClaudeID(t *testing.T) {
 	}
 	if cfg.ValidateWorkerModel("claude", "claude-unknown") == nil {
 		t.Fatal("accepted unresolved Claude ID")
+	}
+}
+
+func TestDisabledDrivers(t *testing.T) {
+	home := isolatedEnv(t)
+	t.Setenv("TERRACE_DISABLE_DRIVERS", " Claude , AGY, claude ,pi")
+	t.Setenv("CODEX_BIN", "/bin/sh")
+	cfg := Load()
+	if !slices.Equal(cfg.DisabledDrivers, []string{"claude", "agy", "pi"}) || cfg.ValidateDisabledDrivers() != nil ||
+		!slices.Equal(cfg.EnabledDriverOrder(), []string{"codex"}) || cfg.ClaudeBin != "" || cfg.PiBin != "" || cfg.AgyBin != "" {
+		t.Fatalf("unexpected exclusions or discovery: %v, %v", cfg.DisabledDrivers, cfg.EnabledDriverOrder())
+	}
+	probe := filepath.Join(home, "probe")
+	putFile(t, probe, "#!/bin/sh\n: > \"$HOME/ran\"\n", 0700)
+	cfg.ClaudeBin, cfg.AgyBin, cfg.PiBin = probe, probe, probe
+	cfg.PrefetchAgyModels()
+	cfg.AgyTurnModel("test", "")
+	for _, id := range cfg.DisabledDrivers {
+		if cfg.IsDriverAvailable(id) || cfg.DefaultModelForDriver(id) != "" || cfg.ValidateWorkerModel(id, "") == nil ||
+			cfg.ValidateWorkerModel(id, "example") == nil || len(cfg.ListedModels(id)) > 0 || cfg.IsValidModelEffort(id, "example", "high") {
+			t.Fatalf("disabled driver %s accepted", id)
+		}
+	}
+	full := cfg.GetModelCatalog(true)
+	if got := full.SupportedModelEfforts("claude", "example"); len(got) != 0 {
+		t.Fatalf("remote catalog restored disabled efforts: %v", got)
+	}
+	for _, drivers := range [][]DriverOption{full.Drivers, cfg.CachedDrivers()} {
+		if len(drivers) != 1 || drivers[0].ID != "codex" || !drivers[0].Available {
+			t.Fatalf("unexpected catalog: %v", drivers)
+		}
+	}
+	if d := cfg.ModelCatalogDefaults(); d != full.Defaults || d.CoordinatorDriver != "codex" || d.WorkerDriver != "codex" {
+		t.Fatalf("wrong defaults: %+v", d)
+	}
+	if _, err := os.Stat(filepath.Join(home, "ran")); !os.IsNotExist(err) ||
+		!reflect.DeepEqual(cfg.catalogService().claude.fingerprint, binaryFingerprint{}) {
+		t.Fatal("probed or scanned a disabled CLI")
+	}
+	cfg.DisableDrivers("codex")
+	if cfg.ModelCatalogDefaults() != (CatalogDefaults{}) || len(cfg.GetModelCatalog(false).Drivers) != 0 || len(cfg.CachedDrivers()) != 0 {
+		t.Fatal("expected empty inventory")
+	}
+	for _, raw := range []string{"unknown", "pi,", "  ", "claude/code", "pi,,agy"} {
+		t.Setenv("TERRACE_DISABLE_DRIVERS", raw)
+		if LoadSettings().ValidateDisabledDrivers() == nil {
+			t.Fatalf("accepted %q", raw)
+		}
+	}
+	other := &Config{DisabledDrivers: []string{"claude"}, PiBin: "/bin/sh"}
+	other.catalogService().pi.models = []ModelOption{{ID: "provider/claude-example"}}
+	if err := other.ValidateWorkerModel("pi", "provider/claude-example"); err != nil {
+		t.Fatal(err)
 	}
 }

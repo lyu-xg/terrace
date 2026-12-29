@@ -201,11 +201,19 @@ func (env bridgeEnv) recordToolCall() error {
 }
 
 func (env bridgeEnv) workerDrivers() []string {
+	return env.discoverDrivers(false)
+}
+
+func (env bridgeEnv) localWorkerDrivers() []string {
+	return env.discoverDrivers(true)
+}
+
+func (env bridgeEnv) discoverDrivers(localOnly bool) []string {
 	if env.socketPath == "" {
-		return config.CatalogDriverOrder()
+		return config.LoadSettings().EnabledDriverOrder()
 	}
 	var drivers []string
-	line, err := env.requestHub(map[string]any{"list_worker_drivers": true}, 2*time.Second)
+	line, err := env.requestHub(map[string]any{"list_worker_drivers": true, "local_only": localOnly}, 2*time.Second)
 	if err != nil || json.Unmarshal(line, &drivers) != nil {
 		return nil
 	}

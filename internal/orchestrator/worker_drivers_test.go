@@ -6,6 +6,7 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/lyu-xg/terrace/internal/config"
 	"github.com/lyu-xg/terrace/internal/db"
@@ -247,4 +248,69 @@ func TestWorkerModelColdCache(t *testing.T) {
 		t.Fatalf("worker validation probed a CLI: %v", err)
 	}
 	assertNoRun(t, driver)
+}
+
+func TestDisabledDriverBridgeAndWorkers(t *testing.T) {
+	f := newBridgeFixture(t, "agent")
+	cfg := &config.Config{DisabledDrivers: []string{"claude"}, CodexBin: "/bin/sh"}
+	o := f.o
+	o.isDriverDisabled = cfg.IsDriverDisabled
+	o.isDriverAvailable = func(name string) bool { return name == "claude" || name == "codex" }
+	o.cachedDrivers = cfg.CachedDrivers
+	o.SetQuotaReader(usage.NewQuotaReader(usage.QuotaOptions{DisabledDrivers: cfg.DisabledDrivers}))
+	f.connect("one", 0)
+	p := f.w.ProjectID
+	parent := *f.w.ParentThreadID
+	id := mcp.Identity{ProjectID: p, ThreadID: parent, Role: "coordinator"}
+	for _, drivers := range [][]string{o.availableDrivers(), o.workerDriverChoices(p)} {
+		if len(drivers) != 1 || drivers[0] != "codex" {
+			t.Fatalf("choices: %v", drivers)
+		}
+	}
+	out, err := o.DispatchMCPTool(t.Context(), id, "list_worker_runtimes", wire{"include_unavailable": true})
+	f.check(err)
+	inventory := out.(wire)
+	bridges := inventory["bridges"].([]map[string]any)
+	if len(bridges) != 1 || len(bridges[0]["drivers"].([]model.BridgeDriverCapability)) != 0 {
+		t.Fatalf("bridge inventory: %v", bridges)
+	}
+	if len(inventory["drivers"].([]config.DriverOption)) != 3 {
+		t.Fatal("lost unavailable drivers")
+	}
+	for _, q := range inventory["quota"].([]usage.Quota) {
+		if q.Driver == "claude" {
+			t.Fatal("disabled quota")
+		}
+	}
+	banned := ComparisonRuntime{Driver: "claude", Model: "example"}
+	other := ComparisonRuntime{Driver: "codex", Model: "sample"}
+	for _, bridge := range []string{"local", f.id} {
+		_, err = o.DispatchMCPTool(t.Context(), id, "spawn_worker_thread", wire{"title": "Test", "driver": "claude", "model": "example", "bridge": bridge, "workspace_mode": "shared"})
+		if !errors.Is(err, ErrDriverUnavailable) {
+			t.Fatalf("spawn on %s: %v", bridge, err)
+		}
+		banned.Bridge = bridge
+		_, err = o.CompareWorkers(t.Context(), p, parent, ComparisonRequest{Prompt: "test", Candidates: []ComparisonRuntime{banned, other}})
+		if !errors.Is(err, ErrDriverUnavailable) {
+			t.Fatalf("compare on %s: %v", bridge, err)
+		}
+	}
+	banned.Bridge = ""
+	for _, pair := range [][2]ComparisonRuntime{{banned, other}, {other, banned}} {
+		_, err = o.CreateProjectTask(t.Context(), p, parent, TaskRequest{Title: "test", Brief: "test", Writer: pair[0], Reviewer: pair[1]})
+		if !errors.Is(err, ErrDriverUnavailable) {
+			t.Fatalf("task: %v", err)
+		}
+	}
+	seconds := 3600
+	_, err = o.SaveSchedule(p, "", 0, model.ScheduleConfig{Name: "test", Trigger: "interval", Interval: &seconds, Driver: "claude", Model: "example"})
+	if !errors.Is(err, model.ErrScheduleInvalid) {
+		t.Fatalf("schedule: %v", err)
+	}
+	if alt := o.alternative(model.Runtime{Driver: "codex"}, model.FallbackPolicy{Enabled: true, Runtimes: []model.Runtime{{Driver: "claude"}}}, nil, time.Now()); alt != nil || f.local.Load() != 0 {
+		t.Fatal("looked up disabled fallback")
+	}
+	if _, err = o.SubmitUserMessage(t.Context(), f.w.ID, "hello", "user", nil, "", "", "queue"); !errors.Is(err, ErrDriverUnavailable) {
+		t.Fatalf("historical turn: %v", err)
+	}
 }

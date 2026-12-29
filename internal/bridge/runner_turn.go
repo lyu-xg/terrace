@@ -18,6 +18,8 @@ import (
 	"github.com/lyu-xg/terrace/internal/runner"
 )
 
+const turnHeartbeat = 5 * time.Second
+
 type localTurn struct {
 	root, dir               string
 	offer                   incoming
@@ -35,6 +37,39 @@ type localTurn struct {
 type preparation struct {
 	req model.TurnRequest
 	err error
+}
+
+// The session loop owns both the map and each turn's heartbeat, including
+// the gap between sending inventory and receiving the retain decision.
+func (c *client) touchOffline() {
+	if c.offlineUntil.IsZero() || !time.Now().Before(c.offlineUntil) {
+		return
+	}
+	for _, t := range c.turns {
+		if t.started && !t.exit && time.Since(t.beat) >= turnHeartbeat {
+			if err := t.touch(); err != nil {
+				fmt.Fprintln(os.Stderr, "Bridge supervisor heartbeat failed")
+			}
+		}
+	}
+}
+
+func (c *client) expireOffline() bool {
+	if c.offlineUntil.IsZero() || time.Now().Before(c.offlineUntil) {
+		return false
+	}
+	for id, t := range c.turns {
+		t.close()
+		delete(c.turns, id)
+	}
+	c.offlineUntil = time.Time{}
+	c.sweepSpools()
+	return true
+}
+
+func (t *localTurn) touch() error {
+	t.beat = time.Now()
+	return t.files.Touch()
 }
 
 func (t *localTurn) close() {
@@ -192,18 +227,17 @@ func (s *connection) advance(t *localTurn) error {
 			}
 			return s.send(message{"type": "turn.started", "turn_id": id})
 		default:
-			if time.Since(t.beat) > 5*time.Second {
+			if time.Since(t.beat) >= turnHeartbeat {
 				t.beat = time.Now()
 				return s.send(message{"type": "turn.preparing", "turn_id": id})
 			}
 			return nil
 		}
 	}
-	if time.Since(t.beat) > 5*time.Second {
-		if err := t.files.Touch(); err != nil {
+	if !t.exit && time.Since(t.beat) >= turnHeartbeat {
+		if err := t.touch(); err != nil {
 			return lost(err)
 		}
-		t.beat = time.Now()
 	}
 	if t.ack < t.sent {
 		return nil

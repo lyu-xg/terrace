@@ -110,7 +110,8 @@ print(json.dumps(dict(type='result',result='Remote success',is_error=False,user_
 `), 0700))
 	workspace := t.TempDir()
 	cmd := exec.CommandContext(ctx, binary, "bridge", "run", "--isolated-cli-home", "--data-dir", root, "--workspace", p.ID+"="+workspace)
-	cmd.Env = append(os.Environ(), "PATH="+dir+":"+os.Getenv("PATH"), "CLAUDE_BIN="+cli, "PI_BIN=/dev/null", "CODEX_BIN=/dev/null", "AGY_BIN=/dev/null")
+	// The fixture's fake CLI must be advertised even on hosts that disable Claude.
+	cmd.Env = append(os.Environ(), "PATH="+dir+":"+os.Getenv("PATH"), "CLAUDE_BIN="+cli, "TERRACE_DISABLE_DRIVERS=", "PI_BIN=/dev/null", "CODEX_BIN=/dev/null", "AGY_BIN=/dev/null")
 	var stderr bytes.Buffer
 	cmd.Stderr = &stderr
 	f.check(cmd.Start())

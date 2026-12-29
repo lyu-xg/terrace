@@ -6,6 +6,8 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
+	"net"
 	"net/http"
 	"os"
 	"path/filepath"
@@ -36,10 +38,11 @@ type client struct {
 	Identity
 	RunOptions
 	endpoint
-	caps    model.BridgeCapabilities
-	manager *runner.Manager
-	turns   map[string]*localTurn
-	calls   chan localCall
+	caps         model.BridgeCapabilities
+	manager      *runner.Manager
+	turns        map[string]*localTurn
+	calls        chan localCall
+	offlineUntil time.Time // Cleared only after bridge.retain or grace expiry.
 }
 type message = map[string]any
 
@@ -72,40 +75,70 @@ func Run(ctx context.Context, id Identity, opts RunOptions) error {
 	c := &client{Identity: id, RunOptions: opts, endpoint: ep, manager: manager, turns: map[string]*localTurn{}, calls: make(chan localCall)}
 	c.sweepSpools()
 	c.caps = model.BridgeCapabilities{OS: runtime.GOOS, Arch: runtime.GOARCH, MaxConcurrentTurns: opts.MaxTurns, SupportsLocalWorkspace: true, SupportsNativeSteer: true, Drivers: opts.Drivers}
+	return c.run(ctx)
+}
+
+func (c *client) run(ctx context.Context) error {
 	defer func() {
 		for _, t := range c.turns {
 			t.close()
 		}
 	}()
-	delay := time.Second
+	var delay time.Duration
 	for ctx.Err() == nil {
-		connected, err := c.connect(ctx)
+		connected, err := c.connect(ctx, delay)
 		if ctx.Err() != nil {
 			break
 		}
-		switch websocket.CloseStatus(err) {
-		case 4001:
-			return errWire
-		case 4009:
-			return errors.New("duplicate bridge identity (clone trap): pair this device separately")
-		case 1008:
-			return errors.New("bridge revoked or identity rejected")
+		if terminal := terminalBridgeError(err); terminal != nil {
+			return terminal
 		}
-		if errors.Is(err, errPin) || errors.Is(err, errWire) || errors.Is(err, errDenied) {
-			return err
+		if c.offlineUntil.IsZero() && len(c.turns) > 0 {
+			c.offlineUntil = time.Now().Add(TurnGrace)
 		}
-		if connected {
+		if delay == 0 || connected {
 			delay = time.Second
+		} else {
+			delay = min(10*time.Second, 2*delay)
 		}
-		fmt.Fprintln(os.Stderr, "Bridge disconnected. Reconnecting in", delay)
-		select {
-		case <-ctx.Done():
-			return nil
-		case <-time.After(delay):
-		}
-		delay = min(30*time.Second, 2*delay)
+		fmt.Fprintln(os.Stderr, disconnectMessage(err, delay))
 	}
 	return nil
+}
+
+func terminalBridgeError(err error) error {
+	switch websocket.CloseStatus(err) {
+	case 4001:
+		return errWire
+	case 4009:
+		return errors.New("duplicate bridge identity (clone trap): pair this device separately")
+	case 1008:
+		return errors.New("bridge revoked or identity rejected")
+	}
+	if errors.Is(err, errPin) || errors.Is(err, errWire) || errors.Is(err, errDenied) {
+		return err
+	}
+	return nil
+}
+
+// Transport errors can contain URLs, credentials and arbitrary peer text.
+// Log only locally defined categories and numeric websocket close codes.
+func disconnectMessage(err error, delay time.Duration) string {
+	reason := "transport error"
+	var netErr net.Error
+	switch {
+	case errors.Is(err, context.DeadlineExceeded), errors.As(err, &netErr) && netErr.Timeout():
+		reason = "timeout"
+	case websocket.CloseStatus(err) != -1:
+		reason = fmt.Sprintf("websocket close %d", websocket.CloseStatus(err))
+	case errors.Is(err, io.EOF), errors.Is(err, io.ErrUnexpectedEOF):
+		reason = "connection closed"
+	case errors.Is(err, unix.ECONNREFUSED):
+		reason = "connection refused"
+	case errors.Is(err, unix.ECONNRESET):
+		reason = "connection reset"
+	}
+	return fmt.Sprintf("%s Bridge disconnected (%s). Reconnecting in %s", time.Now().UTC().Format(time.RFC3339), reason, delay)
 }
 
 func (c *client) sweepSpools() {
@@ -164,57 +197,110 @@ type connection struct {
 	welcome incoming
 	ctx     context.Context
 	pending map[string]localCall
+	ready   bool
 }
 
-func (c *client) connect(parent context.Context) (bool, error) {
-	ctx, cancel := context.WithTimeout(parent, 15*time.Second)
-	defer cancel()
-	ws, err := c.endpoint.dial(ctx)
+func (c *client) connect(parent context.Context, delay time.Duration) (bool, error) {
+	live, stop := context.WithCancel(parent)
+	defer stop()
+	s := &connection{client: c, ctx: live, pending: map[string]localCall{}}
+	err := s.waitForHandshake(delay)
+	if s.ws != nil {
+		defer s.ws.CloseNow()
+	}
 	if err != nil {
 		return false, err
 	}
-	defer ws.CloseNow()
+	c.active.Store(s)
+	defer c.active.Store(nil)
+	err = s.serve(parent)
+	return s.ready, err
+}
+
+func (s *connection) waitForHandshake(delay time.Duration) error {
+	// Only the handshake runs concurrently. It gets a snapshot, never the
+	// mutable turn map. Join it before touching the websocket or welcome.
+	active := []Inventory{}
+	for id, t := range s.turns {
+		t.retained = false
+		active = append(active, Inventory{TurnID: id, LastSeq: t.sent, LeaseHeld: !t.exit, HasExit: t.exit})
+	}
+	ctx, cancel := context.WithCancel(s.ctx)
+	defer cancel()
+	done := make(chan error, 1)
+	go func() {
+		if delay > 0 {
+			select {
+			case <-ctx.Done():
+				done <- ctx.Err()
+				return
+			case <-time.After(delay):
+			}
+		}
+		ctx, cancel := context.WithTimeout(ctx, 15*time.Second)
+		defer cancel()
+		done <- s.handshake(ctx, active)
+	}()
+	tick := time.NewTicker(turnHeartbeat / 2)
+	defer tick.Stop()
+	var expiry <-chan time.Time
+	if !s.offlineUntil.IsZero() {
+		s.touchOffline()
+		timer := time.NewTimer(time.Until(s.offlineUntil))
+		defer timer.Stop()
+		expiry = timer.C
+	}
+	for {
+		select {
+		case <-expiry:
+			cancel() // Discard the stale inventory, even if the dial just succeeded.
+			s.expireOffline()
+		case <-tick.C:
+			s.touchOffline()
+		case err := <-done:
+			// Always clean up expired turns, even when a terminal error wins.
+			if (s.expireOffline() || ctx.Err() != nil) && terminalBridgeError(err) == nil {
+				return context.DeadlineExceeded
+			}
+			return err
+		}
+	}
+}
+
+func (s *connection) handshake(ctx context.Context, active []Inventory) error {
+	c := s.client
+	ws, err := c.endpoint.dial(ctx)
+	if err != nil {
+		return err
+	}
+	s.ws = ws
 	ws.SetReadLimit(MaxFrame)
 	nonce := randomSecret()
 	hello := message{"type": "bridge.hello", "wire_version": version, "mode": c.Mode, "bridge_id": c.ID, "client_version": c.Version, "instance_boot_id": c.Boot, "client_nonce": nonce, "capabilities": c.caps}
 	if err = wsjson.Write(ctx, ws, hello); err != nil {
-		return false, err
+		return err
 	}
 	var challenge incoming
 	if err = wsjson.Read(ctx, ws, &challenge); err != nil {
-		return false, err
+		return err
 	}
 	if challenge.Wire != version {
-		return false, errWire
+		return errWire
 	}
 	transcript := fmt.Sprintf("terrace-bridge-v1\n%s\n%s\n%s\n%d", c.ID, nonce, challenge.Nonce, version)
 	if challenge.Type != "bridge.challenge" || !verify(c.Public, challenge.Signature, transcript) {
-		return false, errPin
+		return errPin
 	}
 	if err = wsjson.Write(ctx, ws, message{"type": "bridge.auth", "client_sig": b64.EncodeToString(ed25519.Sign(c.Private, []byte(transcript)))}); err != nil {
-		return false, err
+		return err
 	}
-	live, stop := context.WithCancel(parent)
-	defer stop()
-	s := connection{client: c, ws: ws, ctx: live, pending: map[string]localCall{}}
 	if err = wsjson.Read(ctx, ws, &s.welcome); err != nil {
-		return false, err
+		return err
 	}
 	if s.welcome.Type != "bridge.welcome" || s.welcome.Token == "" {
-		return false, errDenied
+		return errDenied
 	}
-	active := []Inventory{}
-	for id, t := range c.turns {
-		t.retained = false
-		active = append(active, Inventory{TurnID: id, LastSeq: t.sent, LeaseHeld: !t.exit, HasExit: t.exit})
-	}
-	if err = wsjson.Write(ctx, ws, message{"type": "bridge.inventory", "active_turns": active}); err != nil {
-		return false, err
-	}
-	cancel()
-	c.active.Store(&s)
-	defer c.active.Store(nil)
-	return true, s.serve(parent)
+	return wsjson.Write(ctx, ws, message{"type": "bridge.inventory", "active_turns": active})
 }
 
 func (s *connection) send(v message) error {
@@ -228,7 +314,7 @@ func (s *connection) serve(parent context.Context) error {
 	go func() {
 		for {
 			var f incoming
-			ctx, cancel := context.WithTimeout(s.ctx, Lease)
+			ctx, cancel := context.WithTimeout(s.ctx, ReadTimeout)
 			err := wsjson.Read(ctx, s.ws, &f)
 			cancel()
 			if err != nil {
@@ -257,6 +343,9 @@ func (s *connection) serve(parent context.Context) error {
 		case err := <-failure:
 			return err
 		case f := <-frames:
+			if s.expireOffline() {
+				return context.DeadlineExceeded
+			}
 			if err := s.handle(parent, f); err != nil {
 				return err
 			}
@@ -268,6 +357,10 @@ func (s *connection) serve(parent context.Context) error {
 				return err
 			}
 		case <-tick.C:
+			if s.expireOffline() {
+				return context.DeadlineExceeded
+			}
+			s.touchOffline()
 			for _, t := range s.turns {
 				if t.retained {
 					if err := s.advance(t); err != nil {
@@ -291,6 +384,8 @@ func (s *connection) handle(parent context.Context, f incoming) error {
 		t.exit = t.exit && f.After == t.sent
 		t.ack, t.sent, t.offset = f.After, f.After, 0
 	case "bridge.retain":
+		s.ready = true
+		s.offlineUntil = time.Time{}
 		for id, t := range s.turns {
 			if !slices.Contains(f.Retain, id) {
 				s.finishTurn(id)

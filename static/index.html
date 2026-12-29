@@ -1863,6 +1863,18 @@
             <button type="button" data-setting-theme="dark" aria-pressed="false" data-i18n="theme.dark">Dark</button>
           </div>
         </div>
+        <details id="global-instructions-panel" class="worktree-setup">
+          <summary data-i18n="globalInstructions.title">Global instructions</summary>
+          <p id="global-instructions-help" class="approval-note" data-i18n="globalInstructions.help">Applies to all projects, Chat Mode and remote runners from the next turn. Read-only and approval rules still apply. Leave blank to disable.</p>
+          <form id="global-instructions-form" autocomplete="off">
+            <fieldset disabled>
+              <label for="global-instructions-text" data-i18n="globalInstructions.label">Instructions (up to 16,000 characters)</label>
+              <textarea id="global-instructions-text" class="textarea-input" rows="5" maxlength="16000" aria-describedby="global-instructions-help" autocomplete="off" data-1p-ignore data-lpignore="true" data-bwignore="true" data-protonpass-ignore="true" data-form-type="other"></textarea>
+              <div class="disk-actions"><button class="btn btn-primary btn-sm" type="submit" data-i18n="globalInstructions.save">Save</button></div>
+            </fieldset>
+            <p id="global-instructions-status" aria-live="polite"></p>
+          </form>
+        </details>
         <details id="voice-settings">
           <summary data-i18n="voice.title">Voice input</summary>
           <form id="stt-form" autocomplete="off">

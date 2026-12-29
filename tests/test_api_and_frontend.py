@@ -76,6 +76,105 @@ assert.strictEqual(mode.value, "worktree");
 """
         subprocess.run(["node", "-e", script], check=True, cwd=APP_ROOT)
 
+    def test_global_instructions_settings(self):
+        html = (STATIC_ROOT / "index.html").read_text(encoding="utf-8")
+        general = html.split('id="settings-general"', 1)[1].split("</section>", 1)[0]
+        panel = general.split('id="settings-theme"', 1)[1].split('id="voice-settings"', 1)[0]
+        self.assertIn('<details id="global-instructions-panel" class="worktree-setup">', panel)
+        self.assertIn('<form id="global-instructions-form" autocomplete="off">', panel)
+        self.assertIn("<fieldset disabled>", panel)
+        self.assertIn('id="global-instructions-status" aria-live="polite"', panel)
+        textarea = panel.split('<textarea id="global-instructions-text"', 1)[1].split(">", 1)[0]
+        for attr in ('rows="5"', 'maxlength="16000"', 'autocomplete="off"', 'data-1p-ignore',
+                     'data-lpignore', 'data-bwignore', 'data-protonpass-ignore', 'data-form-type="other"'):
+            self.assertIn(attr, textarea)
+        script = r"""
+const fs = require("fs"), assert = require("assert/strict");
+const i18n = require("./static/i18n.js");
+const src = fs.readFileSync("./static/app/terrace-settings.js", "utf8");
+const wire = new Function("$", "apiJson", "tr",
+  src.slice(src.indexOf("function label("), src.indexOf("function wireVoiceSettings(")) +
+  "\nwireGlobalInstructions();");
+(async () => {
+  for (const lang of ["en", "zh"]) {
+    i18n.setLang(lang);
+    for (const key of ["title","help","label","save","loading","saving","saved","restricted","loadError","saveError"]) {
+      assert.ok(i18n.MESSAGES[lang]["globalInstructions." + key]);
+    }
+    const nodes = {}, fields = {};
+    const $ = id => nodes[id] ||= {dataset: {}};
+    const form = $("global-instructions-form"), panel = $("global-instructions-panel");
+    const text = $("global-instructions-text"), status = $("global-instructions-status");
+    form.querySelector = () => fields;
+    const calls = [];
+    wire($, (url, opts) => new Promise((resolve, reject) => {
+      assert.equal(url, "/api/settings/global-instructions");
+      calls.push({resolve, reject, opts});
+    }), i18n.t);
+    const toggle = open => { panel.open = open; return panel.ontoggle(); };
+    const stale = toggle(true);
+    await toggle(false);
+    const load = toggle(true);
+    assert.ok(fields.disabled);
+    calls[1].resolve({instructions: "current"});
+    await load;
+    calls[0].resolve({instructions: "stale"});
+    await stale;
+    assert.equal(text.value, "current");
+    assert.equal(fields.disabled, false);
+    const submit = () => form.onsubmit({preventDefault() {}});
+    text.value = " new ";
+    const save = submit();
+    assert.ok(fields.disabled);
+    assert.deepEqual(calls[2].opts, {method: "PUT", body: JSON.stringify({instructions: " new "})});
+    calls[2].resolve({instructions: "new"});
+    await save;
+    assert.equal(text.value, "new");
+    assert.equal(status.textContent, i18n.t("globalInstructions.saved"));
+    text.oninput();
+    assert.equal(status.textContent, "");
+    const failed = submit();
+    calls[3].reject({status: 500});
+    await failed;
+    assert.equal(fields.disabled, false);
+    assert.equal(status.textContent, i18n.t("globalInstructions.saveError"));
+    const closing = submit();
+    await toggle(false);
+    calls[4].resolve({instructions: "hidden"});
+    await closing;
+    assert.equal(text.value, "");
+    assert.equal(status.textContent, "");
+    assert.ok(fields.disabled);
+    const reopen = toggle(true);
+    calls[5].resolve({instructions: "loaded"});
+    await reopen;
+    const saving = submit();
+    await toggle(false);
+    await toggle(true);
+    calls[6].resolve({instructions: "old save"});
+    await Promise.resolve();
+    assert.ok(fields.disabled);
+    assert.equal(text.value, "");
+    calls[7].resolve({instructions: "latest"});
+    await saving;
+    assert.equal(text.value, "latest");
+    assert.equal(status.textContent, "");
+    const forbidden = submit();
+    calls[8].reject({status: 403});
+    await forbidden;
+    assert.ok(fields.disabled);
+    assert.equal(status.textContent, i18n.t("globalInstructions.restricted"));
+    await toggle(false);
+    const denied = toggle(true);
+    calls[9].reject({status: 403});
+    await denied;
+    assert.ok(fields.disabled);
+    assert.equal(status.textContent, i18n.t("globalInstructions.restricted"));
+  }
+})().catch(err => { console.error(err); process.exit(1); });
+"""
+        subprocess.run(["node", "-e", script], check=True, cwd=APP_ROOT)
+
     def test_idle_compact_settings_and_pressure_banner(self):
         html = (STATIC_ROOT / "index.html").read_text(encoding="utf-8")
         form = html.split('id="idle-compact-form"', 1)[1].split("</fieldset>", 1)[0]

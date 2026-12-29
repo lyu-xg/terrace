@@ -522,6 +522,7 @@ func TestBridgeAgentResumeMCPAndRevocation(t *testing.T) {
 
 func TestRunnerLegacyWireAndRemovedGitRoutes(t *testing.T) {
 	f := newBridgeFixture(t, "runner")
+	f.o.SetGlobalInstructions("Use short replies.")
 	c, welcome := f.connect("test", 0)
 	actor := mcp.Identity{ProjectID: f.w.ProjectID, ThreadID: *f.w.ParentThreadID, Role: "coordinator"}
 	result, err := f.o.DispatchMCPTool(f.ctx, actor, "spawn_worker_thread", wire{"title": "Remote", "bridge": "Example", "driver": "claude", "model": "example"})
@@ -532,6 +533,9 @@ func TestRunnerLegacyWireAndRemovedGitRoutes(t *testing.T) {
 		t.Fatal("runner requested a server checkout")
 	}
 	offer, done := f.offer(c)
+	if !strings.Contains(offer["system_context_template"].(string), "\nUse short replies.\n") {
+		t.Fatal("runner missing global instructions")
+	}
 	id := offer["turn_id"].(string)
 	if workspace := offer["workspace"].(wire); workspace["mode"] != "local" || workspace["push_ref"] != nil || workspace["base_sha"] != nil {
 		t.Fatalf("unexpected workspace %v", workspace)

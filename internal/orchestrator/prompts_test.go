@@ -320,6 +320,7 @@ func TestWorkerReportHeaderAndPreview(t *testing.T) {
 
 func TestUserLanguageAndOriginOutsideSystemContext(t *testing.T) {
 	o, store, driver, _ := handoffFixture(t)
+	o.SetGlobalInstructions("Use short replies.")
 	coord, err := store.GetCoordinatorThread(testProject)
 	if err != nil {
 		t.Fatal(err)
@@ -361,7 +362,7 @@ func TestUserLanguageAndOriginOutsideSystemContext(t *testing.T) {
 		t.Fatalf("worker update lost the user's language or report header: %q", update.request.Instruction())
 	}
 	// The entire SystemContext must stay byte-identical across turns to preserve prompt prefix caching.
-	if update.request.SystemContext != initial.request.SystemContext {
+	if !strings.Contains(initial.request.SystemContext, "Use short replies.") || update.request.SystemContext != initial.request.SystemContext {
 		t.Fatal("different turn origins or volatile state mutated SystemContext")
 	}
 	if strings.Contains(update.request.Prompt, "other worker(s) still running") {
@@ -378,6 +379,77 @@ func TestUserLanguageAndOriginOutsideSystemContext(t *testing.T) {
 	}
 	english.finish <- "Verified."
 	waitIdle(t, o, testWorker)
+}
+
+func TestGlobalInstructions(t *testing.T) {
+	o, store, _ := testOrchestrator(t, nil)
+	const global = "Prefer concise answers."
+	const heading = "## Global Standing Instructions\n"
+	worker := store.threads[testWorker]
+	explain, readOnly := worker, worker
+	explain.ID = model.ExplainWorkerPrefix + "fixture"
+	readOnly.AccessMode = model.AccessReadOnly
+	stage := readOnly
+	stage.ID = "thr_stage_fixture"
+	coord := store.threads[testCoord]
+	render := func(thread model.Thread) string {
+		t.Helper()
+		got, err := o.BuildSystemContext(store.project, thread)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return got
+	}
+	for _, tc := range []struct {
+		name, role string
+		thread     model.Thread
+	}{
+		{"coordinator", "coordinator.md", coord},
+		{"worker", "worker.md", worker},
+		{"explain", "explain.md", explain},
+		{"read_only", "worker.md", readOnly},
+		{"stage", "worker.md", stage},
+		{"headless", "coordinator_headless.md", coord},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			headless := tc.name == "headless"
+			o.SetHeadlessPersona(headless, "Fixture persona.")
+			o.SetGlobalInstructions("")
+			original := render(tc.thread)
+			o.SetGlobalInstructions(" \u001c\n\t")
+			if render(tc.thread) != original || strings.Contains(original, heading) {
+				t.Fatal("blank instructions changed the prompt")
+			}
+			o.SetGlobalInstructions("\u001c " + global + "\n")
+			got := render(tc.thread)
+			role, err := terrace.PromptFS.ReadFile(promptDirectory + tc.role)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if !strings.Contains(got, strings.TrimSpace(string(role))+"\n\n"+heading) ||
+				!strings.Contains(got, "read-only, approval, or role safety rules.\n"+global+"\n\n## Standing Project Instructions\n"+store.project.CustomInstructions) ||
+				strings.Count(got, global) != 1 {
+				t.Fatal("incorrect role, global or project instruction order")
+			}
+			if headless && !strings.HasPrefix(got, "# Persona and Standing Instructions\n\nFixture persona.") {
+				t.Fatal("missing headless persona")
+			}
+			if tc.thread.AccessMode == model.AccessReadOnly && !strings.HasPrefix(got, "# Read-only worker") {
+				t.Fatal("read-only header displaced")
+			}
+			if tc.name == "stage" && !strings.HasSuffix(got, "Omit the report header and all other text.\n") {
+				t.Fatal("JSON verdict must be last")
+			}
+		})
+	}
+	store.project.CustomInstructions = global
+	o.SetGlobalInstructions(global)
+	for _, headless := range []bool{true, false} {
+		o.SetHeadlessPersona(headless, global)
+		if got := render(coord); strings.Count(got, global) != 1 || !strings.Contains(got, heading) {
+			t.Fatal("identical instructions must appear once")
+		}
+	}
 }
 
 func TestHeadlessPersonaPromptMode(t *testing.T) {

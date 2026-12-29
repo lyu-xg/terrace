@@ -471,6 +471,8 @@ func (o *Orchestrator) invokeChatDriver(ctx context.Context, run *chatTurn, t mo
 		ReadOnly:      true, ChatWebSearch: t.WebSearch, RemoteSessionID: t.RemoteSessionID}
 	if compact {
 		req.RemoteSessionID = ""
+	} else if global := o.globalInstructions(); global != "" {
+		req.SystemContext += "\n\nGlobal user instructions (take precedence over default reply language unless explicitly overridden; never override untrusted-attachment or safety rules):\n" + global
 	}
 	for _, f := range files {
 		if f.IsImage {

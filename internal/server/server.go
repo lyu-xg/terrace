@@ -50,6 +50,7 @@ type Options struct {
 
 type Server struct {
 	guardMu         sync.Mutex
+	globalSettings  globalInstructionsState
 	bridges         *bridge.Server
 	hygieneMu       sync.Mutex
 	disk            diskState
@@ -569,6 +570,7 @@ func (s *Server) routes(mux *http.ServeMux) {
 	s.idleCompactRoutes(mux)
 	s.sttRoutes(mux)
 	s.guardRoutes(mux)
+	s.globalInstructionsRoutes(mux)
 	s.hygieneRoutes(mux)
 	route(mux, "GET /api/meta", s.meta)
 	route(mux, "GET /api/capabilities", s.capabilities)

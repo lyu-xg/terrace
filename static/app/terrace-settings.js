@@ -18,6 +18,7 @@ function visibleTabs() {
 
 function leaveTab() {
   if (activeTab === "general") {
+    $("global-instructions-panel").open = false;
     $("voice-settings").open = false;
     $("stt-key").value = "";
   }
@@ -59,6 +60,66 @@ function openTerraceSettings(tab = "general", trigger = document.activeElement) 
   return dialog;
 }
 
+function label(id, key) {
+  const el = $(id);
+  if (key) el.dataset.i18n = key;
+  else delete el.dataset.i18n;
+  el.textContent = key ? tr(key) : "";
+}
+
+function wireGlobalInstructions() {
+  const panel = $("global-instructions-panel");
+  const form = $("global-instructions-form");
+  const fields = form.querySelector("fieldset");
+  const text = $("global-instructions-text");
+  const status = key => label("global-instructions-status", key);
+  const path = "/api/settings/global-instructions";
+  let loadSeq = 0;
+  let saving = false;
+  async function load() {
+    const seq = ++loadSeq;
+    fields.disabled = true;
+    text.value = "";
+    status(panel.open ? "globalInstructions.loading" : "");
+    if (!panel.open || saving) return;
+    try {
+      const data = await apiJson(path);
+      if (!panel.open || seq !== loadSeq) return;
+      text.value = data.instructions;
+      fields.disabled = false;
+      status("");
+    } catch (err) {
+      if (!panel.open || seq !== loadSeq) return;
+      status(err?.status === 403 ? "globalInstructions.restricted" : "globalInstructions.loadError");
+    }
+  }
+  panel.ontoggle = load;
+  text.oninput = () => status("");
+  form.onsubmit = async event => {
+    event.preventDefault();
+    if (!panel.open || fields.disabled) return;
+    const seq = loadSeq;
+    let locked = false;
+    saving = fields.disabled = true;
+    status("globalInstructions.saving");
+    try {
+      const data = await apiJson(path, { method: "PUT", body: JSON.stringify({ instructions: text.value }) });
+      if (!panel.open || seq !== loadSeq) return;
+      text.value = data.instructions;
+      status("globalInstructions.saved");
+    } catch (err) {
+      if (!panel.open || seq !== loadSeq) return;
+      locked = err?.status === 403;
+      status(locked ? "globalInstructions.restricted" : "globalInstructions.saveError");
+    } finally {
+      saving = false;
+      // Clear a closed panel or reload one reopened while the PUT was pending.
+      if (!panel.open || seq !== loadSeq) await load();
+      else fields.disabled = locked;
+    }
+  };
+}
+
 function wireVoiceSettings() {
   const panel = $("voice-settings");
   const fields = $("stt-fields");
@@ -69,12 +130,6 @@ function wireVoiceSettings() {
   let savedKey = false;
   let saving = false;
   let loadSeq = 0;
-  function label(id, key) {
-    const el = $(id);
-    if (key) el.dataset.i18n = key;
-    else delete el.dataset.i18n;
-    el.textContent = key ? tr(key) : "";
-  }
   function show(config) {
     $("stt-enabled").checked = config.enabled;
     for (const name of names) $("stt-" + name).value = config[name];
@@ -136,6 +191,7 @@ function wireVoiceSettings() {
 }
 
 function wireTerraceSettings() {
+  wireGlobalInstructions();
   wireVoiceSettings();
   const dialog = $("modal-terrace-settings");
   const tabs = dialog.querySelector('[role="tablist"]');

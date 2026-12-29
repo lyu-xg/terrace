@@ -123,6 +123,7 @@ type Orchestrator struct {
 	unrestrictedAgents    bool
 	approvalCards         bool
 	promptConfig          PromptConfig
+	globalPrompt          string
 	tokens                *mcp.TokenRegistry
 	hub                   *mcp.HubServer
 	runner                *runner.Manager
@@ -284,6 +285,19 @@ func (o *Orchestrator) availableDrivers() []string {
 		drivers = slices.DeleteFunc(drivers, func(name string) bool { return !o.isDriverAvailable(name) })
 	}
 	return drivers
+}
+
+// SetGlobalInstructions updates the standing instructions for subsequent turns.
+func (o *Orchestrator) SetGlobalInstructions(text string) {
+	o.mu.Lock()
+	defer o.mu.Unlock()
+	o.globalPrompt = TrimPromptWhitespace(text)
+}
+
+func (o *Orchestrator) globalInstructions() string {
+	o.mu.Lock()
+	defer o.mu.Unlock()
+	return o.globalPrompt
 }
 
 // SetHeadlessPersona configures headless invisible-thread persona prompting on the Coordinator.

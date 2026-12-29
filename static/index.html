@@ -12,11 +12,13 @@
   <script>
     (() => {
       let savedTheme;
+      let savedFontSize;
       let savedAccent = "";
       let sidebarCollapsed = false;
       let chatMode = false;
       try {
         savedTheme = localStorage.getItem("terrace_theme") ?? localStorage.getItem("agy_projects_theme");
+        savedFontSize = localStorage.getItem("terrace_font_size");
         sidebarCollapsed = localStorage.getItem("terrace_sidebar_collapsed") === "1";
         // Chat mode paints neutral from the first frame. A #thread or ?project deep link always means Projects.
         const hash = typeof location !== "undefined" ? location.hash || "" : "";
@@ -49,6 +51,8 @@
       const theme = pref === "system"
         ? (typeof matchMedia === "function" && matchMedia("(prefers-color-scheme: dark)").matches ? "dark" : "light")
         : pref;
+      document.documentElement.dataset.fontSize =
+        savedFontSize === "compact" || savedFontSize === "large" ? savedFontSize : "standard";
       document.documentElement.dataset.themePref = pref;
       document.documentElement.dataset.theme = theme;
       if (chatMode) document.documentElement.dataset.appMode = "chat";
@@ -1863,6 +1867,17 @@
             <button type="button" data-setting-theme="light" aria-pressed="false" data-i18n="theme.light">Light</button>
             <button type="button" data-setting-theme="dark" aria-pressed="false" data-i18n="theme.dark">Dark</button>
           </div>
+        </div>
+        <div class="settings-row">
+          <div>
+            <label for="settings-font-size" data-i18n="settings.fontSize">Font size</label>
+            <p id="settings-font-size-help" data-i18n="settings.fontSizeHelp">Applies to all tabs in this browser.</p>
+          </div>
+          <select id="settings-font-size" class="select-input" aria-describedby="settings-font-size-help" autocomplete="off">
+            <option value="compact" data-i18n="settings.fontCompact">Compact</option>
+            <option value="standard" data-i18n="settings.fontStandard" selected>Standard</option>
+            <option value="large" data-i18n="settings.fontLarge">Large</option>
+          </select>
         </div>
         <details id="global-instructions-panel" class="worktree-setup">
           <summary data-i18n="globalInstructions.title">Global instructions</summary>

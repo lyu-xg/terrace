@@ -52,6 +52,31 @@ class GoChromeTerraceSettingsTest(go_chrome_harness.GoChromeTest):
         await self.click("[data-guard-resume]")
         await self.wait("!q('[data-guard-resume]')")
 
+    async def test_font_size_switch_and_reload(self):
+        thread = self.new_project("Reading")["coordinator"]["id"]
+        self.seed_unread_transcript(thread, [
+            ("question", "user", "How do I print a greeting?", []),
+            ("reply", "assistant", "Try this.\n\n```python\nprint('Hello')\n```", []),
+        ])
+        await self.open(thread=thread)
+        await self.wait("q('html').dataset.fontSize === 'standard' && !localStorage.getItem('terrace_font_size')")
+        for size, key, code, fonts in [
+            ("compact", "Home", 36, [14, 14.5, 14.25, 12.5, 14.5]),
+            ("large", "End", 35, [16, 16.5, 16.25, 14.5, 16.5]),
+            ("standard", "ArrowUp", 38, [15, 15.5, 15.25, 13.5, 15.5]),
+        ]:
+            await self.open_terrace_settings()
+            await self.focus("#settings-font-size")
+            await self.press(key, code)
+            check = f"""q('html').dataset.fontSize === '{size}' && q('#settings-font-size').value === '{size}'
+                && localStorage.getItem('terrace_font_size') === '{size}' && q('#conn-dot.ok') && q('.md-body pre code')"""
+            await self.wait(check)
+            self.assertEqual(await self.cdp.eval_js("""['body', '.role-assistant .msg-bubble',
+                '.role-user .msg-bubble', '.md-body pre code', '#composer-input'].map(selector =>
+                    parseFloat(getComputedStyle(document.querySelector(selector)).fontSize))"""), fonts)
+            await self.cdp.reload()
+            await self.wait(check)
+
     async def test_settings_desktop(self):
         await self.check_settings(1440, 900, mobile=False)
 
@@ -95,6 +120,7 @@ class GoChromeTerraceSettingsTest(go_chrome_harness.GoChromeTest):
         await self.wait(f"q('.settings-tabs').ariaOrientation === '{orientation}'")
         await self.click("#btn-lang", touch=mobile)
         await self.wait("""q('#btn-lang').dataset.activeLang === 'zh' && q('#settings-title').textContent === 'Terrace 设置'
+            && q('#settings-font-size').selectedOptions[0].textContent === '标准'
             && q('#settings-tab-bridges').textContent.trim() === '远程节点'""")
         await self.click("[data-setting-theme=dark]", touch=mobile)
         await self.wait("""document.documentElement.dataset.themePref === 'dark' && q('[data-setting-theme=dark]').ariaPressed === 'true'

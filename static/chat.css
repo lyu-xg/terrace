@@ -79,8 +79,8 @@
   align-items: center;
   gap: 6px;
   padding: 9px 4px 9px 10px;
-  font-size: 13px;
-  line-height: 19px;
+  font-size: var(--fs-sidebar-item);
+  line-height: 1.45;
   text-align: start;
 }
 .chat-item .chat-item-more {
@@ -102,7 +102,7 @@
   overflow: hidden;
   text-overflow: ellipsis;
 }
-.chat-item-snippet { color: var(--text-muted); font-size: 12px; }
+.chat-item-snippet { color: var(--text-muted); font-size: var(--fs-meta); }
 .chat-item:hover, .chat-item-more:hover, .chat-item-menu button:enabled:hover { background: var(--bg-hover); }
 .chat-item.is-active { background: var(--accent-soft); }
 .chat-item.is-active .chat-item-title { font-weight: 550; }
@@ -138,9 +138,9 @@
 /* Leave the scrollport full width so the scrollbar stays against the edge. */
 [data-app-mode="chat"] #coordinator-pane .chat-header { min-height: 56px; }
 [data-app-mode="chat"] #coordinator-pane .chat-title-group { display: flex; flex-direction: column; gap: 2px; }
-[data-app-mode="chat"] #coordinator-pane .chat-title { max-width: 100%; cursor: text; font-size: 14px; }
+[data-app-mode="chat"] #coordinator-pane .chat-title { max-width: 100%; cursor: text; font-size: var(--fs-chat-title); }
 [data-app-mode="chat"] #coordinator-pane .chat-subtitle { display: block; max-width: 100%; }
-.chat-runtime-caption { max-width: 100%; padding: 0; font: 12px/16px var(--font-sans); color: var(--text-muted); }
+.chat-runtime-caption { max-width: 100%; padding: 0; font: var(--fs-meta)/1.4 var(--font-sans); color: var(--text-muted); }
 .chat-runtime-caption:hover { color: var(--text); }
 [data-app-mode="chat"] :is(.message-list, .messages-history-loader, .composer-box) {
   width: var(--chat-column);

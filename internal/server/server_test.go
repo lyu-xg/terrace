@@ -1039,6 +1039,15 @@ func TestFileReadWriteAndList(t *testing.T) {
 	meta := preview("notes.md#L4", 200)
 	eq(t, meta.PreviewKind, "markdown")
 	eq(t, meta.LineAnchor, "L4")
+	for _, anchor := range []string{"L116-128", "116", "116-128", "116-l128", "l5-l2", "L0", "0002-9999"} {
+		eq(t, preview("notes.md#"+anchor, 200).LineAnchor, anchor)
+	}
+	for _, suffix := range []string{"#L1-x", "#", "#L-1", "#L1-L2 onclick=x"} {
+		path, anchor, ok := splitLineAnchor("notes.md" + suffix)
+		eq(t, ok, false)
+		eq(t, path, "notes.md"+suffix)
+		eq(t, anchor, "")
+	}
 	eq(t, meta.Editable, true)
 	eq(t, *meta.ContentText, "# Original")
 	eq(t, meta.OutsideWorkspace, false)

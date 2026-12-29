@@ -1,0 +1,9 @@
+{
+  "name": "terrace-vendor-hljs",
+  "private": true,
+  "scripts": { "build": "node build.mjs" },
+  "devDependencies": {
+    "esbuild": "0.25.12",
+    "highlight.js": "11.11.1"
+  }
+}

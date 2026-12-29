@@ -301,11 +301,10 @@
     }
 
     function fileLineSelection(text, anchor = "") {
-      const match = String(anchor || "").match(/^#?L([1-9]\d*)(?:-L([1-9]\d*))?$/i);
-      if (!match) return null;
       const lines = text.split("\n");
-      const first = Math.min(Number(match[1]), lines.length) - 1;
-      const last = Math.max(first, Math.min(Number(match[2] || match[1]), lines.length) - 1);
+      const range = window.TerraceCode.lineRange(anchor, lines.length);
+      if (!range) return null;
+      const first = range.first - 1, last = range.last - 1;
       let start = 0;
       for (let i = 0; i < first; i++) start += lines[i].length + 1;
       let end = start + lines[first].length;
@@ -851,7 +850,7 @@
       const meta = info
         ? [info.rel_path || path, create ? tr("preview.newFile") : fmtBytes(info.size_bytes), info.mime_type]
         : [path];
-      if (info?.line_anchor) meta.push("#" + info.line_anchor);
+      if (info?.line_anchor) meta.push("#" + info.line_anchor.replace(/^#/, ""));
       $("fp-meta-text").textContent = meta.filter(Boolean).join("  ·  ");
       $("fp-meta").title = path;
       $("fp-title-text").textContent = info?.name || fpState.label || workspaceBasename(path);
@@ -949,8 +948,15 @@
         const trunc = info.truncated ? `<div class="preview-trunc-note">${escHtml(tr("preview.truncated"))}</div>` : "";
         body.innerHTML = showRendered
           ? `${trunc}<div class="preview-md-wrap md-body">${renderMarkdown(editing ? draft : contentText, getThreadLookup(), mediaContext)}</div>`
-          : `${trunc}<pre class="doc-viewer" style="max-height:none;flex:1">${escHtml(contentText)}</pre>`;
+          : `${trunc}${window.TerraceCode.renderFile(contentText, info)}`;
         if (showRendered) bindMessageActions(body, fpState);
+        else if (info.line_anchor) {
+          const viewer = body.querySelector(".code-viewer");
+          const target = viewer.querySelector(".is-target");
+          if (target) requestAnimationFrame(() => {
+            if (viewer.isConnected) viewer.scrollTop = target.offsetTop - viewer.clientHeight / 4;
+          });
+        }
       } else if (kind === "docx" && fpState.docx?.url) {
         mountDocxFrame(body, fpState);
       } else if (kind === "docx" && !fpState.docx) {

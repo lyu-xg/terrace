@@ -8,6 +8,16 @@
   --bg-subtle: #f2f2f1;
   --bg-hover: rgba(0, 0, 0, 0.045);
   --bg-code: #f5f5f4;
+  --hl-keyword: #9f2458;
+  --hl-number: #1752a0;
+  --hl-string: #126547;
+  --hl-title: #713cb1;
+  --hl-type: #8e430b;
+  --hl-comment: #536370;
+  --hl-gutter: #596674;
+  --hl-target: #e2edfd;
+  --hl-bar: #3167bc;
+  --hl-line: #164788;
 
   --border: rgba(0, 0, 0, 0.08);
   --border-strong: rgba(0, 0, 0, 0.14);
@@ -139,6 +149,16 @@
   --bg-subtle: #2b2b2b;
   --bg-hover: rgba(255, 255, 255, 0.055);
   --bg-code: #1f1f1f;
+  --hl-keyword: #ff92b6;
+  --hl-number: #90c3ff;
+  --hl-string: #88dbaf;
+  --hl-title: #cdb0ff;
+  --hl-type: #f5bb7d;
+  --hl-comment: #a3b2c0;
+  --hl-gutter: #99a6b6;
+  --hl-target: #253951;
+  --hl-bar: #76aeff;
+  --hl-line: #bddaff;
 
   --border: rgba(255, 255, 255, 0.085);
   --border-strong: rgba(255, 255, 255, 0.15);
@@ -7593,6 +7613,81 @@ details[open] > summary .fold-caret {
   word-break: break-word;
   max-height: 65vh;
   overflow: auto;
+}
+
+.code-viewer {
+  position: relative;
+  flex: 1;
+  min-width: 0;
+  min-height: 0;
+  max-height: none;
+  padding: 12px 0;
+  font-size: 13px;
+  line-height: 1.65;
+  tab-size: 4;
+  white-space: pre;
+  word-break: normal;
+  overflow-wrap: normal;
+}
+.code-viewer code {
+  display: block;
+  width: max-content;
+  min-width: 100%;
+  font: inherit;
+}
+.code-line {
+  display: inline-block;
+  vertical-align: top;
+  box-sizing: border-box;
+  width: 100%;
+  position: relative;
+  min-height: 1.65em;
+  padding: 0 16px 0 calc(var(--digits) + 44px);
+}
+.code-line::before {
+  box-sizing: content-box;
+  content: attr(data-line);
+  position: absolute;
+  inset: 0 auto 0 0;
+  width: var(--digits);
+  padding: 0 13px;
+  color: var(--hl-gutter);
+  border-right: 1px solid var(--border);
+  font-variant-numeric: tabular-nums;
+  text-align: right;
+  user-select: none;
+  pointer-events: none;
+}
+/* Give the last empty line of a multi-line group a line box without adding copyable text. */
+.code-line::after {
+  content: "\200b";
+}
+.code-line.is-target {
+  background: var(--hl-target);
+  box-shadow: inset 3px 0 var(--hl-bar);
+}
+.code-line.is-target::before {
+  color: var(--hl-line);
+  font-weight: 700;
+}
+
+:is(.code-viewer, .md-body pre) :is(.hljs-keyword, .hljs-selector-tag, .hljs-name, .hljs-deletion) {
+  color: var(--hl-keyword);
+}
+:is(.code-viewer, .md-body pre) :is(.hljs-number, .hljs-literal, .hljs-attr, .hljs-attribute, .hljs-variable, .hljs-link) {
+  color: var(--hl-number);
+}
+:is(.code-viewer, .md-body pre) :is(.hljs-string, .hljs-regexp, .hljs-addition, .hljs-symbol, .hljs-bullet) {
+  color: var(--hl-string);
+}
+:is(.code-viewer, .md-body pre) :is(.hljs-title, .hljs-section, .hljs-selector-class, .hljs-selector-id) {
+  color: var(--hl-title);
+}
+:is(.code-viewer, .md-body pre) :is(.hljs-type, .hljs-built_in, .hljs-meta, .hljs-class .hljs-title) {
+  color: var(--hl-type);
+}
+:is(.code-viewer, .md-body pre) :is(.hljs-comment, .hljs-quote, .hljs-doctag) {
+  color: var(--hl-comment);
 }
 
 .toast-container {

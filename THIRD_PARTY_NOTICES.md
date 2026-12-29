@@ -40,6 +40,7 @@ Terrace bundles third-party Go modules (compiled into release binaries), inherit
 | docx-preview | `v0.4.1` (`static/vendor/docx-preview/docx-preview.min.js`) | Vendored in repository & binary | Apache-2.0 | Copyright Volodymyr Baydalka | [License](#docx-preview) |
 | JSZip | `v3.10.1` (`static/vendor/docx-preview/jszip.min.js`) | Vendored in repository & binary | MIT (dual MIT or GPL-3.0; used under MIT) | Copyright (c) 2009-2016 Stuart Knightley, David Duponchel, Franz Buchinger, António Afonso | [License](#jszip) |
 | pako | bundled in JSZip `v3.10.1` | `static/vendor/docx-preview/jszip.min.js` | MIT | Copyright (C) 2014-2017 by Vitaly Puzrin and Andrei Tupitcin | [License](#pako) |
+| highlight.js | `v11.11.1` (`static/vendor/hljs/highlight.min.js`) | Vendored in repository & binary for code previews and Markdown | BSD-3-Clause | Copyright (c) 2006, Ivan Sagalaev | [License](#highlightjs) |
 | CodeMirror 6 and Lezer | `@codemirror/view` `v6.44.2` and ten MIT packages (`static/vendor/codemirror/codemirror.min.js`) | Vendored in repository & binary; loaded when the Notes pane first opens | MIT | Copyright (C) 2016-2024 by Marijn Haverbeke and others | [License](#codemirror-6-and-lezer) |
 
 ---
@@ -796,6 +797,43 @@ AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
 LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
 OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
+```
+
+### highlight.js
+
+The offline bundle in `static/vendor/hljs/highlight.min.js` uses highlight.js 11.11.1 from npm.
+Rebuild it with `npm ci && npm run build` in `contrib/vendor-hljs`.
+
+```text
+BSD 3-Clause License
+
+Copyright (c) 2006, Ivan Sagalaev.
+All rights reserved.
+
+Redistribution and use in source and binary forms, with or without
+modification, are permitted provided that the following conditions are met:
+
+* Redistributions of source code must retain the above copyright notice, this
+  list of conditions and the following disclaimer.
+
+* Redistributions in binary form must reproduce the above copyright notice,
+  this list of conditions and the following disclaimer in the documentation
+  and/or other materials provided with the distribution.
+
+* Neither the name of the copyright holder nor the names of its
+  contributors may be used to endorse or promote products derived from
+  this software without specific prior written permission.
+
+THIS SOFTWARE IS PROVIDED BY THE COPYRIGHT HOLDERS AND CONTRIBUTORS "AS IS"
+AND ANY EXPRESS OR IMPLIED WARRANTIES, INCLUDING, BUT NOT LIMITED TO, THE
+IMPLIED WARRANTIES OF MERCHANTABILITY AND FITNESS FOR A PARTICULAR PURPOSE ARE
+DISCLAIMED. IN NO EVENT SHALL THE COPYRIGHT HOLDER OR CONTRIBUTORS BE LIABLE
+FOR ANY DIRECT, INDIRECT, INCIDENTAL, SPECIAL, EXEMPLARY, OR CONSEQUENTIAL
+DAMAGES (INCLUDING, BUT NOT LIMITED TO, PROCUREMENT OF SUBSTITUTE GOODS OR
+SERVICES; LOSS OF USE, DATA, OR PROFITS; OR BUSINESS INTERRUPTION) HOWEVER
+CAUSED AND ON ANY THEORY OF LIABILITY, WHETHER IN CONTRACT, STRICT LIABILITY,
+OR TORT (INCLUDING NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY OUT OF THE USE
+OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
 ```
 
 ### CodeMirror 6 and Lezer

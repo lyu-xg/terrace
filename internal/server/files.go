@@ -40,7 +40,7 @@ type fileLocation struct {
 	outside                bool
 }
 
-var lineAnchor = regexp.MustCompile(`^L?[0-9]+(?:-L?[0-9]+)?$`)
+var lineAnchor = regexp.MustCompile(`(?i)^L?[0-9]+(?:-L?[0-9]+)?$`)
 
 func (s *Server) resolveFile(r *http.Request, raw, selectedThread string, forPreview bool) (fileLocation, error) {
 	var location fileLocation

@@ -313,11 +313,12 @@ import { hashText } from "./timeline.js";
     if (!md) return "";
     const partitionBlocks = Boolean(options?.partitionBlocks);
     const math = typeof window !== "undefined" ? window.TerraceMath : globalThis.TerraceMath;
+    const code = typeof window !== "undefined" ? window.TerraceCode : globalThis.TerraceCode;
     const inline = (text) => renderInline(text, threadLookup, mediaContext);
     const text = String(md).replace(/\r\n/g, "\n");
     const blocks = [];
     // Keep accepting backtick fences after a list or quote marker.
-    const openingFence = /^ {0,3}(`{3,}|~{3,})([^\n]*)\n|(`{3,})([a-zA-Z0-9_-]*)\n/gm;
+    const openingFence = /^ {0,3}(`{3,}|~{3,})([^\n]*)\n|(`{3,})([a-zA-Z0-9_+#-]*)\n/gm;
     let lastIdx = 0;
     let match;
     while ((match = openingFence.exec(text)) !== null) {
@@ -327,7 +328,7 @@ import { hashText } from "./timeline.js";
       if (match.index > lastIdx) {
         blocks.push({ type: "text", body: text.slice(lastIdx, match.index) });
       }
-      const lang = legacyLang ?? (info.trim().match(/^[a-zA-Z0-9_-]+(?=[ \t]|$)/)?.[0] || "");
+      const lang = legacyLang ?? (info.trim().match(/^[a-zA-Z0-9_+#-]+(?=[ \t]|$)/)?.[0] || "");
       const closingMarker = `${fence[0]}{${fence.length},}`;
       const closingFence = new RegExp(legacyFence ? closingMarker : `^ {0,3}${closingMarker}[ \\t]*(?:\\n|$)`, "gm");
       closingFence.lastIndex = openingFence.lastIndex;
@@ -350,8 +351,8 @@ import { hashText } from "./timeline.js";
     };
     for (const blk of blocks) {
       if (blk.type === "code") {
-        const escaped = escHtml(blk.body);
         if (blk.lang.toLowerCase() === "mermaid") {
+          const escaped = escHtml(blk.body);
           const label = (key) => escHtml(tr(key));
           htmlParts.push(`<terrace-mermaid class="md-mermaid"${blk.closed ? ' data-mermaid-closed="1"' : ""}>
             <div class="md-mermaid-tools">
@@ -366,10 +367,11 @@ import { hashText } from "./timeline.js";
           </terrace-mermaid>`);
           continue;
         }
+        const body = code ? code.highlight(blk.body, code.languageFor(blk.lang)) : escHtml(blk.body);
         htmlParts.push(
           `<pre><button class="copy-code-btn" type="button">${escHtml(tr("action.copy"))}</button><code class="lang-${escHtml(
             blk.lang
-          )}">${escaped}</code></pre>`
+          )}">${body}</code></pre>`
         );
         continue;
       }

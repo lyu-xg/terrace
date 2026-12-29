@@ -826,10 +826,104 @@ class GoChromeProjectsAndWorktreesTest(go_chrome_harness.GoChromeTest):
         await self.wait(closed)
         self.assertFalse(Path(dirty["workdir"]).exists())
 
+    async def test_code_preview_lines_and_markdown_copy(self):
+        async def check_copy(expected, target):
+            inner_text, selected, full = await self.cdp.eval_js("""(() => {
+                const viewer = document.querySelector('.code-viewer');
+                const rows = viewer.querySelectorAll('.is-target');
+                const range = document.createRange();
+                range.setStart(rows[0], 0);
+                range.setEnd(rows[rows.length - 1], rows[rows.length - 1].childNodes.length);
+                const selection = window.getSelection();
+                selection.removeAllRanges();
+                selection.addRange(range);
+                const selected = selection.toString();
+                range.selectNodeContents(viewer.querySelector('code'));
+                const full = selection.toString();
+                selection.removeAllRanges();
+                return [viewer.innerText, selected, full];
+            })()""")
+            self.assertEqual(inner_text, expected)
+            self.assertEqual(selected, target)
+            self.assertEqual(full, expected)
+
+        project = self.new_project("Source")
+        workspace = Path(project["project"]["workspace_path"])
+        lines = [f"score = {i}" for i in range(1, 161)]
+        lines[115:118] = ['"""start', "", 'end"""']
+        lines[-1] = "#" * 300
+        source = "\r\n".join(lines)
+        (workspace / "scores.py").write_bytes(source.encode())
+        snippet = 'print("<score>")\n'
+        markdown = "```py\n" + snippet + "```"
+        (workspace / "notes.md").write_text(markdown)
+        large_lines = ["return 1"] * 7200
+        large_lines[254:258] = ["# before", "", "", "# after"]
+        huge = "\n".join(large_lines) + "\n"
+        (workspace / "large.py").write_text(huge)
+        await self.open(thread=project["coordinator"]["id"])
+        await self.fill("#composer-input", "[Scores](./scores.py#L116-L128) [Notes](./notes.md#L2) "
+                        "[Large](./large.py#l6802-l6800)")
+        await self.click("#btn-composer-md")
+        await self.click("#btn-composer-preview")
+        await self.cdp.eval_js("navigator.clipboard.writeText = async text => { window.copied = text; }")
+        await self.click('#composer-preview .local-file-ref[data-preview-path*="scores.py"]')
+        await self.wait("q('.code-viewer')?.scrollTop > 0 && q('.is-target .hljs-string')")
+        self.assertTrue(await self.cdp.eval_js("""(() => {
+            const v = document.querySelector('.code-viewer');
+            const targets = [...v.querySelectorAll('.is-target')];
+            const first = targets[0].getBoundingClientRect().top - v.getBoundingClientRect().top;
+            return targets.length === 13 && targets.every((el, i) => +el.dataset.line === 116 + i)
+                && first > 0 && first < v.clientHeight / 2 && v.scrollWidth > v.clientWidth;
+        })()"""))
+        await check_copy("\n".join(lines), "\n".join(lines[115:128]))
+        await self.click("#fp-copy-text")
+        self.assertEqual(await self.cdp.eval_js("window.copied"), source)
+        await self.click("#modal-file-preview .modal-close")
+        await self.click('#composer-preview .local-file-ref[data-preview-path*="notes.md"]')
+        await self.wait("q('#fp-body .hljs-string')")
+        await self.click("#fp-body .copy-code-btn")
+        self.assertEqual(await self.cdp.eval_js("window.copied"), snippet)
+        await self.click("#fp-toggle-md")
+        await self.wait("q('.code-viewer .is-target')?.dataset.line === '2'")
+        self.assertEqual(await self.cdp.eval_js("document.querySelector('.code-viewer').textContent"), markdown)
+        await self.click("#modal-file-preview .modal-close")
+        await self.click('#composer-preview .local-file-ref[data-preview-path*="large.py"]')
+        await self.wait("q('.code-viewer')?.scrollTop > 0 && !q('.code-viewer .hljs-keyword')")
+        await check_copy(huge, "\n".join(large_lines[6799:6802]))
+
+    async def test_code_preview_and_editor_line_anchors(self):
+        project = self.new_project("Anchors")
+        lines = [f"score = {i}" for i in range(1, 151)]
+        (Path(project["project"]["workspace_path"]) / "scores.py").write_bytes("\r\n".join(lines).encode())
+        cases = [("L116-128", 116, 128), ("116", 116, 116), ("116-128", 116, 128),
+                 ("L5-L2", 2, 5), ("l149-999", 149, 150), ("L0", 1, 1)]
+        await self.open(thread=project["coordinator"]["id"])
+        await self.fill("#composer-input", " ".join(f"[{a}](./scores.py#{a})" for a, _, _ in cases))
+        await self.click("#btn-composer-md")
+        await self.click("#btn-composer-preview")
+        for anchor, first, last in cases:
+            with self.subTest(anchor=anchor):
+                await self.click(f'#composer-preview .local-file-ref[data-preview-path$="#{anchor}"]')
+                await self.wait("q('.code-viewer .is-target')")
+                actual = await self.cdp.eval_js(
+                    "[...document.querySelectorAll('.code-viewer .is-target')].map(row => +row.dataset.line)")
+                self.assertEqual(actual, list(range(first, last + 1)))
+                await self.click("#fp-edit-btn")
+                await self.wait("q('#fp-editor')")
+                selected = await self.cdp.eval_js("""(() => {
+                    const editor = document.querySelector('#fp-editor');
+                    return editor.value.slice(editor.selectionStart, editor.selectionEnd);
+                })()""")
+                self.assertEqual(selected, "\n".join(lines[first - 1:last]))
+                await self.click("#modal-file-preview .modal-close")
+                await self.wait("q('#modal-file-preview.hidden')")
+
     @go_chrome_harness.file_scope("host")
     async def test_desktop_host_editor_conflicts_literal_paths_and_changes(self):
         workspace = self.scan / "editor"
-        outside = self.root / "outside"
+        # The fixture root contains the private data directory and cannot be listed.
+        outside = self.root / "files" / "outside"
         nested = outside / "nested"
         nested.mkdir(parents=True)
         draft = outside / "notes#1.md"
@@ -865,7 +959,7 @@ class GoChromeProjectsAndWorktreesTest(go_chrome_harness.GoChromeTest):
             return self.api(base + "/info?" + urlencode({"path": str(path), "thread_id": tid}))
 
         listing = self.api(base + "/list?" + urlencode({"dir": str(outside), "thread_id": tid}))
-        self.assertEqual(listing["parent"], str(self.root))
+        self.assertEqual(listing["parent"], str(outside.parent))
         self.assertEqual(
             {e["name"]: (e["path"], e["size_bytes"], e["is_dir"]) for e in listing["entries"]}[draft.name],
             (str(draft), len(lines), False),

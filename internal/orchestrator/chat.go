@@ -461,7 +461,29 @@ func chatPrompt(t model.ChatThread, history []model.Message, content string, fil
 	return b.String()
 }
 
-// Only user-visible text and accounting events cross the chat boundary.
+// Chat exposes only thinking entries from the work trace.
+func allowChatTrace(trace []model.WorkTraceItem, data map[string]any) bool {
+	kind := eventString(data, "kind")
+	switch eventString(data, "action") {
+	case "", "add", "update", "delta", "upsert":
+		return kind == "thinking"
+	case "remove":
+	default:
+		return false
+	}
+	// A removal can omit kind. Match the same target as applyWorkTraceEvent.
+	id := eventString(data, "id")
+	if id == "" || (kind != "" && kind != "thinking") {
+		return false
+	}
+	for i := len(trace) - 1; i >= 0; i-- {
+		if trace[i].ID == id {
+			return trace[i].Kind == "thinking"
+		}
+	}
+	return false
+}
+
 func (o *Orchestrator) invokeChatDriver(ctx context.Context, run *chatTurn, t model.ChatThread, prompt string, files []model.Attachment, live model.Message, boundary string) {
 	defer close(run.done)
 	defer run.cancel()
@@ -480,6 +502,8 @@ func (o *Orchestrator) invokeChatDriver(ctx context.Context, run *chatTurn, t mo
 		}
 	}
 	var stream turnStream
+	started := time.Now()
+	var firstReply time.Time
 	session := req.RemoteSessionID
 	policyViolation := false
 	emit := func(e model.DriverEvent) {
@@ -498,11 +522,19 @@ func (o *Orchestrator) invokeChatDriver(ctx context.Context, run *chatTurn, t mo
 			run.cancel()
 		case "session_id":
 			session = eventString(e.Data, "session_id")
+		case "work_trace":
+			if compact || !allowChatTrace(live.WorkTrace, e.Data) {
+				return
+			}
+			fallthrough
 		case "text_delta", "text_replace", "usage", "done", "error":
 			if e.Type == "done" {
 				run.finished.Store(true)
 			}
 			name, data := applyDriverEvent(model.Thread{ID: t.ID, Role: "chat"}, &live, &stream, "", e)
+			if firstReply.IsZero() && (e.Type == "text_delta" || e.Type == "text_replace") && strings.TrimSpace(live.Content) != "" {
+				firstReply = time.Now()
+			}
 			if !compact && name != "" {
 				if time.Since(stream.lastFlush) > time.Second {
 					if err := o.persistMessage(&live); err != nil {
@@ -526,6 +558,13 @@ func (o *Orchestrator) invokeChatDriver(ctx context.Context, run *chatTurn, t mo
 			run.finished.Store(true)
 			cleanup()
 		}
+	}
+	if len(live.WorkTrace) > 0 {
+		end := firstReply
+		if end.IsZero() {
+			end = time.Now()
+		}
+		live.WorkedMS = end.Sub(started).Milliseconds()
 	}
 	o.mu.Lock()
 	defer o.mu.Unlock()

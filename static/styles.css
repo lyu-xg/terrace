@@ -3671,33 +3671,15 @@ svg.ico.dispatch-step-ico.is-blocked {
   color: var(--text);
 }
 
-/* Spring-width live status capsule & dual-mode semantic indicator */
+/* Live activity shares the message baseline and leaves room for the timer. */
 .work-live-status {
   display: inline-flex;
   align-items: center;
-  gap: 8px;
   max-width: 100%;
-  min-height: 34px;
-  padding: 5px 13px 5px 10px;
   margin-bottom: 8px;
-  box-sizing: border-box;
-  border-radius: 999px;
-  border: 1px solid var(--border);
-  background: var(--bg-elevated);
-  box-shadow: 0 1px 2px rgba(0, 0, 0, 0.04), 0 4px 12px -4px rgba(0, 0, 0, 0.06);
   font-size: 13px;
-  font-weight: 500;
-  line-height: 1.35;
-  letter-spacing: -0.005em;
   color: var(--text-muted);
-  white-space: nowrap;
-  overflow: hidden;
   user-select: none;
-  transition:
-    width 300ms cubic-bezier(0.22, 1, 0.36, 1),
-    border-color var(--dur-fast) var(--ease),
-    box-shadow var(--dur-fast) var(--ease),
-    background var(--dur-fast) var(--ease);
 }
 
 .work-live-status.is-waiting {
@@ -3714,14 +3696,29 @@ svg.ico.dispatch-step-ico.is-blocked {
   transition: none;
 }
 
-[data-theme="dark"] .work-live-status:not(.is-waiting),
-[data-theme="dark"] .activity-fold.is-live > summary {
-  background: var(--bg-elevated);
-  border-color: rgba(255, 255, 255, 0.11);
-  box-shadow:
-    0 1px 2px rgba(0, 0, 0, 0.28),
-    0 6px 16px -6px rgba(0, 0, 0, 0.42),
-    inset 0 1px 0 rgba(255, 255, 255, 0.04);
+.work-stars {
+  flex: none;
+  width: 20px;
+  height: 20px;
+  color: var(--accent);
+  animation: workOrbit 10s linear infinite;
+}
+
+.work-stars path {
+  transform-origin: 12px 12px;
+  animation: workPulse 3.2s ease-in-out infinite;
+}
+
+.work-stars path:nth-child(2) { animation-delay: -1s; }
+.work-stars path:nth-child(3) { animation-delay: -2s; }
+
+@keyframes workOrbit {
+  to { transform: rotate(360deg); }
+}
+
+@keyframes workPulse {
+  0%, 100% { opacity: 0.65; transform: scale(0.78); }
+  50% { opacity: 1; transform: scale(1); }
 }
 
 .work-status-indicator {
@@ -3729,8 +3726,8 @@ svg.ico.dispatch-step-ico.is-blocked {
   display: inline-flex;
   align-items: center;
   justify-content: center;
-  width: 16px;
-  height: 16px;
+  width: 20px;
+  height: 20px;
   flex: none;
   color: var(--text-secondary);
 }
@@ -3770,7 +3767,8 @@ svg.ico.dispatch-step-ico.is-blocked {
   pointer-events: none;
 }
 
-.work-status-indicator[data-mode="tool"] .work-status-orb .work-orb-dot {
+.work-status-indicator[data-mode="tool"] .work-stars,
+.work-status-indicator[data-mode="tool"] .work-stars path {
   animation-play-state: paused;
 }
 
@@ -3791,10 +3789,7 @@ svg.ico.dispatch-step-ico.is-blocked {
   overflow: visible;
 }
 
-/* Only the full-size capsule needs the merge filter. Keep miniature circles sharp. */
-.work-status-orb .work-orb-goo {
-  filter: url(#terrace-goo-orb);
-}
+/* Compact running indicators retain their original two-dot motion. */
 
 .work-orb-dot {
   fill: var(--accent);
@@ -3883,48 +3878,35 @@ svg.ico.dispatch-step-ico.is-blocked {
 }
 
 .work-trace-label-slot {
+  position: relative;
   display: inline-flex;
   align-items: center;
   min-width: 0;
   overflow: hidden;
 }
 
-.work-trace-label-slot.is-phase-entering {
-  animation: workLabelReveal 220ms cubic-bezier(0.22, 1, 0.36, 1) both;
+.work-trace-previous {
+  position: absolute;
+  left: 0;
+  animation: workLabelFade 120ms ease-out both;
 }
 
-.work-live-status.is-morphing .work-trace-label,
-.activity-fold.is-live > summary.is-morphing .work-trace-label {
-  text-overflow: clip;
+@keyframes workLabelFade {
+  to { opacity: 0; }
+}
+
+.work-trace-label-slot.is-phase-entering .work-trace-label {
+  --reveal: linear-gradient(90deg, #000 42%, transparent 58%);
+  -webkit-mask-image: var(--reveal);
+  mask-image: var(--reveal);
+  -webkit-mask-size: 260% 100%;
+  mask-size: 260% 100%;
+  animation: workLabelReveal 540ms cubic-bezier(0.22, 1, 0.36, 1) 110ms both;
 }
 
 @keyframes workLabelReveal {
-  from {
-    opacity: 0.35;
-    transform: translateX(-3px);
-    clip-path: inset(0 14% 0 0);
-  }
-  to {
-    opacity: 1;
-    transform: translateX(0);
-    clip-path: inset(0 0 0 0);
-  }
-}
-
-.work-trace-shimmer {
-  background: linear-gradient(
-    90deg,
-    var(--text-muted) 0%,
-    var(--text-muted) 34%,
-    var(--text) 50%,
-    var(--text-muted) 66%,
-    var(--text-muted) 100%
-  );
-  background-size: 240% 100%;
-  -webkit-background-clip: text;
-  background-clip: text;
-  color: transparent;
-  animation: workTraceShimmer 2.6s linear infinite;
+  from { -webkit-mask-position: 100% 0; mask-position: 100% 0; }
+  to { -webkit-mask-position: 0% 0; mask-position: 0% 0; }
 }
 
 @keyframes workTraceShimmer {
@@ -3939,6 +3921,8 @@ svg.ico.dispatch-step-ico.is-blocked {
 
 .work-trace-elapsed {
   flex: none;
+  font-size: 0.92em;
+  opacity: 0.8;
   font-variant-numeric: tabular-nums;
   color: var(--text-muted);
 }
@@ -4701,43 +4685,20 @@ svg.ico.system-alert-icon {
   border-radius: var(--radius-xs);
 }
 
+.work-live-status:not(.is-waiting),
 .activity-fold.is-live > summary {
-  gap: 8px;
-  min-height: 34px;
-  padding: 5px 11px 5px 10px;
+  gap: 7px;
+  min-height: 30px;
+  padding: 4px 0;
   box-sizing: border-box;
-  border-radius: 999px;
-  border: 1px solid var(--border);
-  background: var(--bg-elevated);
-  box-shadow: 0 1px 2px rgba(0, 0, 0, 0.04), 0 4px 12px -4px rgba(0, 0, 0, 0.06);
+  border: 0;
+  background: transparent;
+  box-shadow: none;
   font-weight: 500;
-  line-height: 1.35;
-  letter-spacing: -0.005em;
+  line-height: 1.45;
   white-space: nowrap;
   overflow: hidden;
-  transition:
-    width 300ms cubic-bezier(0.22, 1, 0.36, 1),
-    border-color var(--dur-fast) var(--ease),
-    box-shadow var(--dur-fast) var(--ease),
-    color var(--dur-fast) var(--ease),
-    background var(--dur-fast) var(--ease);
-}
-
-.activity-fold.is-live > summary:hover {
-  border-color: var(--border-strong);
-  box-shadow: 0 2px 5px rgba(0, 0, 0, 0.055), 0 6px 16px -6px rgba(0, 0, 0, 0.09);
-}
-
-[data-theme="dark"] .activity-fold.is-live > summary:hover {
-  border-color: rgba(255, 255, 255, 0.18);
-  box-shadow:
-    0 2px 5px rgba(0, 0, 0, 0.34),
-    0 8px 20px -6px rgba(0, 0, 0, 0.5),
-    inset 0 1px 0 rgba(255, 255, 255, 0.06);
-}
-
-.activity-fold.is-live > summary:focus-visible {
-  border-radius: 999px;
+  transition: width 300ms cubic-bezier(0.22, 1, 0.36, 1), color var(--dur-fast) var(--ease);
 }
 
 .activity-fold.is-failed > summary {
@@ -11555,11 +11516,12 @@ html[lang="zh-CN"] .recents-section > summary { letter-spacing: 0.04em; }
     transition-delay: 0s !important;
     scroll-behavior: auto !important;
   }
-  .work-trace-shimmer,
+  .work-stars,
+  .work-stars path,
   .work-orb-dot,
   .work-status-tool-ico,
   .work-status-tool-ico svg.ico.work-tool-svg,
-  .work-trace-label-slot.is-phase-entering,
+  .work-trace-label-slot.is-phase-entering .work-trace-label,
   .msg-bubble.msg-bubble-reveal,
   .work-capsule-enter,
   .project-page-panel.active,
@@ -11584,7 +11546,11 @@ html[lang="zh-CN"] .recents-section > summary { letter-spacing: 0.04em; }
   .work-orb-dot-b {
     display: none !important;
   }
-  .work-trace-shimmer,
+  .work-trace-previous { display: none; }
+  .work-trace-label-slot.is-phase-entering .work-trace-label {
+    -webkit-mask-image: none;
+    mask-image: none;
+  }
   .coord-dispatch-working-label {
     background: none !important;
     color: var(--text-muted) !important;

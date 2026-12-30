@@ -26,6 +26,16 @@ func checkedParts(t *testing.T, s string) []string {
 	return parts
 }
 
+func TestWireSizeDollars(t *testing.T) {
+	// Even protected dollars must have the same cost at every possible cut.
+	for _, s := range []string{"$1", "$$", "`$1`", `\$1`} {
+		without := strings.ReplaceAll(s, "$", "")
+		if got := wireSize(s) - wireSize(without); got != 5*strings.Count(s, "$") {
+			t.Errorf("dollar cost in %q = %d", s, got)
+		}
+	}
+}
+
 func TestSegmentsSingle(t *testing.T) {
 	for _, s := range []string{"", " \t\n", strings.Repeat(" \n", segmentBytes)} {
 		if len(segments(s)) != 0 {

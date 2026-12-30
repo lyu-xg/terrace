@@ -34,6 +34,19 @@ func readOutgoing(t *testing.T, r *http.Request) outgoingRequest {
 	return v
 }
 
+func checkPostMarkdown(t *testing.T, v outgoingRequest, want string) {
+	t.Helper()
+	var body map[string]messageBody
+	if v.Kind != "post" || json.Unmarshal([]byte(v.Content), &body) != nil {
+		t.Error(v)
+		return
+	}
+	rows := body["zh_cn"].Content
+	if len(rows) != 1 || len(rows[0]) != 1 || rows[0][0].Tag != "md" || rows[0][0].Text != want {
+		t.Error(v)
+	}
+}
+
 func replyAdapter(t *testing.T, p *feishu) (*adapter, <-chan ack) {
 	receipts := make(chan ack, 8)
 	c := channelClient(testSocket(t, func(w http.ResponseWriter, r *http.Request) {
@@ -67,6 +80,7 @@ func TestReplyFormatsAndRoutes(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			it := exampleReply()
 			it.Target, it.ConversationKind = tc.target, tc.kind
+			it.Content += " **$100**"
 			p := testPlatform(t, func(w http.ResponseWriter, r *http.Request) {
 				v := readOutgoing(t, r)
 				if tc.parent == "" {
@@ -82,14 +96,7 @@ func TestReplyFormatsAndRoutes(t *testing.T) {
 						t.Error(v)
 					}
 				} else {
-					var body map[string]messageBody
-					if v.Kind != "post" || json.Unmarshal([]byte(v.Content), &body) != nil {
-						t.Error(v)
-					}
-					rows := body["zh_cn"].Content
-					if len(rows) != 1 || len(rows[0]) != 1 || rows[0][0].Tag != "md" || rows[0][0].Text != it.Content {
-						t.Error(v)
-					}
+					checkPostMarkdown(t, v, "**Hello** "+exampleMention+` **\$100**`)
 				}
 				io.WriteString(w, `{"code":0,"data":{"message_id":"sent"}}`)
 			})
@@ -108,6 +115,7 @@ func TestPostRejectionReplay(t *testing.T) {
 		t.Run(fmt.Sprint(code), func(t *testing.T) {
 			it := exampleReply()
 			it.ID = strings.Repeat("a", 47)
+			it.Content = "- Item (4 x $25): about **$100**"
 			it.Target.Reply = "parent"
 			postUUID := it.ID + "-1"
 			textUUID := postUUID + "t"
@@ -119,7 +127,8 @@ func TestPostRejectionReplay(t *testing.T) {
 				}
 				n := count.Add(1)
 				if n == 1 {
-					if v.Kind != "post" || v.UUID != postUUID {
+					checkPostMarkdown(t, v, `- Item (4 x \$25): about **\$100**`)
+					if v.UUID != postUUID {
 						t.Error(v)
 					}
 					w.WriteHeader(400)
@@ -147,6 +156,11 @@ func TestPostRejectionReplay(t *testing.T) {
 			check(t, a.s.Close())
 			restarted := &adapter{s: storeFor(t, dir), c: a.c, p: p}
 			it.Lease = "next"
+			pending, err := restarted.outgoing(it)
+			check(t, err)
+			if !pending.Fallback || !slices.Equal(pending.Parts, []string{it.Content}) {
+				t.Fatal(pending)
+			}
 			check(t, restarted.deliver(t.Context(), it))
 			if v := <-acks; v.Status != "sent" || count.Load() != 3 || !slices.Equal(v.IDs, []string{"sent"}) {
 				t.Fatal(v)
@@ -221,6 +235,25 @@ func TestPostSegments(t *testing.T) {
 			if !strings.HasPrefix(part, "~~~go\n") || !strings.HasSuffix(part, "\n~~~") {
 				t.Fatal("unbalanced continuation")
 			}
+			_, err := p.send(t.Context(), target{Chat: "room"}, fmt.Sprintf("out-%d", i), part, true)
+			check(t, err)
+		}
+	}
+}
+
+func TestPostDenseCurrency(t *testing.T) {
+	// The second input fits the 8 KB target, but exceeds 30 KB on the wire
+	// once the added backslashes and ampersands are JSON-encoded twice.
+	for _, s := range []string{strings.Repeat("$1 ", 4000), strings.Repeat("$1&", 2500)} {
+		parts := checkedParts(t, s)
+		if len(parts) < 2 || strings.Join(parts, "") != s {
+			t.Fatal("expected a lossless split")
+		}
+		for i, part := range parts {
+			p := testPlatform(t, func(w http.ResponseWriter, r *http.Request) {
+				checkPostMarkdown(t, readOutgoing(t, r), strings.ReplaceAll(part, "$", `\$`))
+				io.WriteString(w, `{"code":0,"data":{"message_id":"sent"}}`)
+			})
 			_, err := p.send(t.Context(), target{Chat: "room"}, fmt.Sprintf("out-%d", i), part, true)
 			check(t, err)
 		}

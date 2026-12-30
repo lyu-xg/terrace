@@ -16,12 +16,15 @@ const postBudget = 28000
 var mentionTag = regexp.MustCompile(`<at user_id="([^"\s]{1,256})">[^<\n]*</at>`)
 var fenceStart = regexp.MustCompile("^ {0,3}(`{3,}|~{3,})")
 
-// content is JSON inside JSON. Count the wire bytes of each rune after
-// both rounds of encoding/json escaping (including HTML escaping).
+// content is JSON inside JSON. Budget for both rounds of encoding/json
+// escaping (including HTML escaping) and any Markdown currency escapes.
 func wireSize(s string) int {
 	n := 0
 	for _, r := range s {
 		switch r {
+		case '$':
+			// Reserve a backslash for every dollar to keep the cost additive.
+			n += 5
 		case '"', '\\':
 			n += 4
 		case '\n', '\r', '\t', '\b', '\f':
@@ -214,14 +217,21 @@ func fenceMarker(line string) string {
 	return m[1]
 }
 
+func closesFence(line, mark string) bool {
+	trimmed := strings.TrimLeft(line, " ")
+	if len(line)-len(trimmed) > 3 || !strings.HasPrefix(trimmed, mark) {
+		return false
+	}
+	return strings.TrimRight(strings.TrimLeft(trimmed, mark[:1]), " \t\r\n") == ""
+}
+
 func (c *chopper) fence(lines []string, mark string) int {
 	end := 1
 	closed := false
 	for end < len(lines) {
 		line := lines[end]
 		end++
-		trimmed := strings.TrimSpace(line)
-		if !strings.HasPrefix(line, "    ") && strings.HasPrefix(trimmed, mark) && strings.Trim(trimmed, mark[:1]) == "" {
+		if closesFence(line, mark) {
 			closed = true
 			break
 		}

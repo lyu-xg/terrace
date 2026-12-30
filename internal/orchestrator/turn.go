@@ -533,16 +533,30 @@ func (o *Orchestrator) invokeDriver(thread model.Thread, turn *activeTurn, strea
 	}
 	if request.ExternalReadOnly || scheduled || thread.ChannelMode == "" {
 		turn.outboundSeenSeq = 0
-	} else if turn.history == "" {
-		turn.outboundSeenSeq = 0
-		rows, err := o.store.ListUnseenChannelOutbound(thread.ID, turn.live.ID, thread.HistoryAfter, outboundContextLimit)
+	} else {
+		quotes, err := o.quotedOutbound(thread.ID, turn.input.origin)
 		if err != nil {
 			return err
 		}
-		// The newest record is always included, even if the oldest are truncated.
-		if len(rows) > 0 {
-			turn.outboundSeenSeq = rows[0].Sequence
-			request.TurnContext += outboundContext(rows)
+		quotes = slices.DeleteFunc(quotes, func(m model.Message) bool { return turn.historyIDs[m.ID] })
+		var window model.ChannelOutboundWindow
+		if turn.history == "" {
+			window, err = o.store.ListUnseenChannelOutbound(thread.ID, turn.live.ID, thread.HistoryAfter, outboundContextLimit)
+			if err != nil {
+				return err
+			}
+			turn.outboundSeenSeq = 0
+			// A historical quote alone never advances the watermark.
+			if len(window.Rows) > 0 {
+				turn.outboundSeenSeq = window.Rows[0].Sequence
+			}
+		}
+		context, included, truncated := outboundContext(window, quotes)
+		request.TurnContext += context
+		if truncated > 0 {
+			slog.Info("channel outbound context truncated", "thread_id", thread.ID,
+				"outbound_seen_seq", window.SeenSeq, "unseen_total", window.Total,
+				"included", included, "truncated_rows", truncated)
 		}
 	}
 	if preparer, ok := driver.(interface{ PrepareTurn(*model.TurnRequest) }); ok {

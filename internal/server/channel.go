@@ -1,6 +1,7 @@
 package server
 
 import (
+	"context"
 	"crypto/sha256"
 	"crypto/subtle"
 	"encoding/json"
@@ -91,25 +92,30 @@ type adapterEndpoint func(http.ResponseWriter, *http.Request, string) (any, erro
 // ChannelHandler has its own route table. Authentication on this listener never
 // consumes Web proxy headers or the Unix peer identity.
 func (s *Server) ChannelHandler(tokens map[string]string) http.Handler {
-	digests := make(map[string][sha256.Size]byte, len(tokens))
-	for id, val := range tokens {
-		digests[id] = sha256.Sum256([]byte(val))
+	return s.ChannelHandlerWithRecorders(tokens, nil)
+}
+
+// ChannelHandlerWithRecorders gives a recorder the identity of its adapter
+// exclusively for recording messages already sent by another process.
+func (s *Server) ChannelHandlerWithRecorders(tokens, recorders map[string]string) http.Handler {
+	type credential struct {
+		id         string
+		digest     [sha256.Size]byte
+		recordOnly bool
 	}
+	var credentials []credential
+	for id, token := range tokens {
+		credentials = append(credentials, credential{id, sha256.Sum256([]byte(token)), false})
+	}
+	for id, token := range recorders {
+		credentials = append(credentials, credential{id, sha256.Sum256([]byte(token)), true})
+	}
+	type adapterKey struct{}
 	mux := http.NewServeMux()
 	add := func(pattern string, h adapterEndpoint) {
 		route(mux, pattern, func(w http.ResponseWriter, r *http.Request) (any, error) {
-			token, ok := strings.CutPrefix(r.Header.Get("Authorization"), "Bearer ")
-			if !ok || token == "" {
-				return nil, failure(401, "Adapter token required")
-			}
-			sum := sha256.Sum256([]byte(token))
-			for id, v := range digests {
-				if subtle.ConstantTimeCompare(sum[:], v[:]) == 1 {
-					value, err := h(w, r, id)
-					return value, channelError(err)
-				}
-			}
-			return nil, failure(401, "Invalid adapter token")
+			value, err := h(w, r, r.Context().Value(adapterKey{}).(string))
+			return value, channelError(err)
 		})
 	}
 	add("POST /channel/v1/outbound/send", func(w http.ResponseWriter, r *http.Request, id string) (any, error) {
@@ -181,7 +187,35 @@ func (s *Server) ChannelHandler(tokens map[string]string) http.Handler {
 		err := s.orch.AckChannelOutbox(id, r.PathValue("id"), ack)
 		return response{"ok": true}, err
 	})
-	return mux
+	// Check scope before routing, including unknown paths and wrong methods.
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		token, ok := strings.CutPrefix(r.Header.Get("Authorization"), "Bearer ")
+		if !ok || token == "" {
+			writeError(w, r, failure(401, "Adapter token required"))
+			return
+		}
+		sum := sha256.Sum256([]byte(token))
+		var match *credential
+		for i := range credentials {
+			c := &credentials[i]
+			if subtle.ConstantTimeCompare(sum[:], c.digest[:]) == 1 {
+				if match != nil {
+					writeError(w, r, failure(401, "Ambiguous adapter token"))
+					return
+				}
+				match = c
+			}
+		}
+		if match == nil || match.id == "" {
+			writeError(w, r, failure(401, "Invalid adapter token"))
+			return
+		}
+		if match.recordOnly && (r.Method != http.MethodPost || r.URL.Path != "/channel/v1/outbound/record") {
+			writeError(w, r, forbidden("record_only token cannot access this endpoint"))
+			return
+		}
+		mux.ServeHTTP(w, r.WithContext(context.WithValue(r.Context(), adapterKey{}, match.id)))
+	})
 }
 func (s *Server) channelAttachment(w http.ResponseWriter, r *http.Request, id string) (any, error) {
 	conversation := r.URL.Query().Get("conversation_id")

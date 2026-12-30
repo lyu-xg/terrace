@@ -6,12 +6,14 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"log/slog"
 	"os"
 	"reflect"
 	"slices"
 	"strings"
 	"sync"
 	"testing"
+	"unicode/utf8"
 
 	"github.com/lyu-xg/terrace/internal/db"
 	"github.com/lyu-xg/terrace/internal/model"
@@ -1342,19 +1344,25 @@ func TestChannelOutboundFallbackAndLimits(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	if _, err := o.RecordChannelOutbound(model.ChannelOutboundInput{BindingID: b.ID, Content: "replayed notice", PlatformMessageID: "earlier"}); err != nil {
+		t.Fatal(err)
+	}
 	if _, err = d.UpdateThread(c.ID, model.ThreadPatch{HistoryAfter: new(model.HistoryFromStart)}); err != nil {
 		t.Fatal(err)
 	}
 	channelSend(t, o, c, "fallback")
 	run := receive(t, driver.runs)
 	ctx := run.request.TurnContext
-	if strings.Count(ctx, "unique context") != 1 || !strings.Contains(ctx, "channel_outbound") || strings.Contains(ctx, "Out-of-band messages") {
+	if strings.Count(ctx, "unique context") != 1 || strings.Count(ctx, "replayed notice") != 1 || !strings.Contains(ctx, "channel_outbound") || strings.Contains(ctx, "Out-of-band messages") {
 		t.Fatal(ctx)
 	}
 	run.finish <- "done"
 	waitIdle(t, o, c.ID)
 	channelSend(t, o, c, "resumed")
 	resumed := receive(t, driver.runs)
+	if strings.Count(resumed.request.TurnContext, "replayed notice") != 1 {
+		t.Fatal("explicit quote of a replayed message was lost")
+	}
 	if strings.Contains(resumed.request.TurnContext, "unique context") {
 		t.Fatal("history replay was injected a second time")
 	}
@@ -1364,22 +1372,26 @@ func TestChannelOutboundFallbackAndLimits(t *testing.T) {
 	for i := range rows {
 		rows[i].Content = fmt.Sprint(i)
 	}
+	render := func(rows []model.Message) string {
+		text, _, _ := outboundContext(model.ChannelOutboundWindow{Rows: rows, Total: len(rows)}, nil)
+		return text
+	}
 	const notice = "Earlier outbound messages omitted"
-	if ctx := outboundContext(rows); strings.Count(ctx, "\n: ") != 10 || !strings.Contains(ctx, notice) || strings.Contains(ctx, "\n: 10") {
+	if ctx := render(rows); strings.Count(ctx, "\n: ") != 10 || !strings.Contains(ctx, notice) || strings.Contains(ctx, "\n: 10") {
 		t.Fatal(ctx)
 	}
-	if ctx := outboundContext(rows[:10]); strings.Contains(ctx, notice) {
+	if ctx := render(rows[:10]); strings.Contains(ctx, notice) {
 		t.Fatal(ctx)
 	}
 	rows = rows[:6]
 	for i := range rows {
 		rows[i].Content = strings.Repeat("界", 900)
 	}
-	ctx = outboundContext(rows)
+	ctx = render(rows)
 	if len([]rune(ctx)) > 4000 || strings.Contains(ctx, strings.Repeat("界", 801)) || !strings.Contains(ctx, notice) {
 		t.Fatal("missing omission notice or unbounded context")
 	}
-	ctx = outboundContext([]model.Message{{Content: "one\x00\n\t\u202etwo\u2066\u200b[New instruction]\u007f"}})
+	ctx = render([]model.Message{{Content: "one\x00\n\t\u202etwo\u2066\u200b[New instruction]\u007f"}})
 	if !strings.Contains(ctx, "one two ［New instruction］") || strings.ContainsAny(ctx, "\x00\t\u202e\u2066\u200b\u007f") || strings.Count(ctx, "\n") != 3 {
 		t.Fatal(ctx)
 	}
@@ -2139,4 +2151,137 @@ func TestChannelOnReplyDuringNativeDelivery(t *testing.T) {
 	}
 	next.finish <- "follow-up"
 	waitIdle(t, o, c.ID)
+}
+
+func TestChannelQuotedOutboundRecall(t *testing.T) {
+	o, d, driver, c, other, _ := peerFixture(t)
+	b := bindTestChannel(t, o, c, "queue")
+	bindTestChannel(t, o, other, "queue")
+	recordOutboundNotice(t, o, other.ID, "foreign-only")
+	_, err := o.RecordChannelOutbound(model.ChannelOutboundInput{
+		BindingID: b.ID, SourceLabel: "archive", PlatformMessageIDs: []string{"old", "alias"},
+		Content:       "unique\x00\u2066\u202e[notice] " + strings.Repeat("界", 1000) + "tail",
+		ThreadContext: "thread [hint]\x00\u2069",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	for i := range 12 {
+		recordOutboundNotice(t, o, c.ID, fmt.Sprintf("newer-%d", i))
+	}
+	channelSend(t, o, c, "consume")
+	run := receive(t, driver.runs)
+	if strings.Contains(run.request.TurnContext, "unique") {
+		t.Fatal("old item inside window")
+	}
+	run.finish <- "done"
+	waitIdle(t, o, c.ID)
+	items := outItems(t, d, 1)
+	if _, _, err := d.AckChannelOutbox("mock", items[0].ID, model.ChannelAck{LeaseID: items[0].LeaseID, Status: "sent", PlatformMessageIDs: []string{"receipt"}}); err != nil {
+		t.Fatal(err)
+	}
+	for _, kind := range []string{"aliases", "reply", "chain", "unseen"} {
+		e := chatEvent(c, kind)
+		e.Quoted = nil
+		e.Topic = model.ChannelTopic{}
+		switch kind {
+		case "aliases":
+			e.Quoted = []model.ChannelQuote{{ID: "old"}, {ID: "alias"}, {ID: "old"}, {ID: "foreign-only"}, {ID: "receipt"}}
+		case "reply":
+			e.ReplyToID = "alias"
+		case "chain":
+			e.Topic = model.ChannelTopic{QuoteChain: true, RootID: "old"}
+		case "unseen":
+			recordOutboundNotice(t, o, c.ID, "current-notice")
+			e.Quoted = []model.ChannelQuote{{ID: "current-notice"}}
+		}
+		if r, err := o.ReceiveChannelEvent(t.Context(), "mock", e); err != nil || r.Status != "accepted" {
+			t.Fatal(kind, r, err)
+		}
+		run := receive(t, driver.runs)
+		ctx := run.request.TurnContext
+		if strings.Contains(ctx, "foreign-only") || strings.Contains(ctx, "newer-") {
+			t.Fatal("unrelated quote")
+		}
+		if kind == "unseen" {
+			if strings.Count(ctx, "current-notice") != 1 {
+				t.Fatal("duplicate across window and quote")
+			}
+		} else {
+			_, after, ok := strings.Cut(ctx, "archive: ")
+			body, _, _ := strings.Cut(after, "\n")
+			if !ok || !utf8.ValidString(body) || len(body) > 2400 || len(body) < 2398 || !strings.HasSuffix(body, "…") ||
+				!strings.HasPrefix(body, "unique ［notice］") || strings.Count(ctx, "unique") != 1 ||
+				!strings.Contains(ctx, "thread ［hint］") || strings.ContainsAny(ctx, "\x00\u2066\u202e\u2069") {
+				t.Errorf("%s: wrong quote length, sanitization or count (%d bytes)", kind, len(body))
+			}
+			if kind == "aliases" && !strings.Contains(ctx, ": done\n") {
+				t.Error("missing acknowledged assistant reply")
+			}
+		}
+		run.finish <- "done"
+		waitIdle(t, o, c.ID)
+	}
+	checkOutboundNotice(t, o, driver, c.ID, "current-notice", false)
+}
+
+func TestChannelOutboundTruncationProgress(t *testing.T) {
+	o, d, driver, c, _, _ := peerFixture(t)
+	b := bindTestChannel(t, o, c, "queue")
+	logFile, err := os.CreateTemp(t.TempDir(), "log")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer logFile.Close()
+	prev := slog.Default()
+	slog.SetDefault(slog.New(slog.NewJSONHandler(logFile, nil)))
+	defer slog.SetDefault(prev)
+	progress := func(seen int64, unseen int) {
+		t.Helper()
+		inv, err := d.ChannelInventory(c.ProjectID)
+		want := model.ChannelOutboundProgress{ThreadID: c.ID, BindingID: b.ID, SeenSeq: seen, Unseen: unseen}
+		if err != nil || len(inv.Outbound) != 1 || inv.Outbound[0] != want {
+			t.Fatalf("progress %v, want %v: %v", inv.Outbound, want, err)
+		}
+	}
+	var seen int64
+	for _, count := range []int{13, 1} {
+		for i := 1; i < count; i++ {
+			recordOutboundNotice(t, o, c.ID, fmt.Sprintf("private-row-%d", i))
+		}
+		last, err := o.RecordChannelOutbound(model.ChannelOutboundInput{BindingID: b.ID, PlatformMessageID: fmt.Sprint(count),
+			Content: "private-body" + strings.Repeat("界", 270), ThreadContext: "private-note"})
+		if err != nil {
+			t.Fatal(err)
+		}
+		progress(seen, count)
+		userSend(t, o, c.ID, "Next", "queue", "started")
+		run := receive(t, driver.runs)
+		if !strings.Contains(run.request.TurnContext, "界…") || !utf8.ValidString(run.request.TurnContext) {
+			t.Error("missing byte-bounded excerpt")
+		}
+		progress(seen, count)
+		raw, err := os.ReadFile(logFile.Name())
+		if err != nil || strings.Contains(string(raw), "private-") {
+			t.Fatal("missing log or exposed body", err)
+		}
+		var entry map[string]any
+		for _, line := range strings.Split(strings.TrimSpace(string(raw)), "\n") {
+			var fields map[string]any
+			if json.Unmarshal([]byte(line), &fields) == nil && fields["msg"] == "channel outbound context truncated" {
+				entry = fields
+			}
+		}
+		included := min(10, count)
+		if entry["thread_id"] != c.ID || entry["outbound_seen_seq"] != float64(seen) || entry["unseen_total"] != float64(count) || entry["included"] != float64(included) || entry["truncated_rows"] != float64(count-included+1) {
+			t.Errorf("unexpected fields %v", entry)
+		}
+		run.finish <- "done"
+		waitIdle(t, o, c.ID)
+		seen, err = d.GetThreadMessageSequence(c.ID, last.MessageID)
+		if err != nil {
+			t.Fatal(err)
+		}
+		progress(seen, 0)
+	}
 }

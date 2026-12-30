@@ -221,6 +221,7 @@ func TestFederationE2ERoundTrip(t *testing.T) {
 		t.Fatal("untrusted frame missing")
 	}
 	eq(t, b.tool(inbound, "project_memory_write", response{})["code"], any("external_origin_restricted"))
+	eq(t, b.tool(inbound, "project_memory_patch", response{})["code"], any("external_origin_restricted"))
 	eq(t, b.tool(inbound, "project_memory_list", response{})["error"], nil)
 	a.checkTranscript(model.RoleRemotePeerSent, id, body)
 	b.checkTranscript(model.RoleRemotePeerRequest, id, body)

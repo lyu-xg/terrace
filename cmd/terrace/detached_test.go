@@ -26,7 +26,10 @@ import (
 	"golang.org/x/sys/unix"
 )
 
+// These fixtures implement only the print interface. Reject the ACP probe
+// before emitting stream events or waiting for the test to release the turn.
 const streamCLI = `#!/bin/sh
+if [ "$1" = acp ]; then echo 'unknown command "acp"' >&2; exit 1; fi
 if [ "$1" = models ]; then
   printf 'fixture-model  Fixture model\n'
   exit 0
@@ -163,7 +166,7 @@ func TestDetachedServerRestart(t *testing.T) {
 			path := f.submit("agy")
 			before := f.streamingAgy(path)
 			record := f.record()
-			if record.Sequence != 7 || record.MessageID != before.ID ||
+			if record.Sequence != 8 || record.MessageID != before.ID ||
 				record.PID < 2 || record.Version == "" || record.StartedAt == "" {
 				t.Fatal("supervisor metadata or streaming checkpoint is missing")
 			}
@@ -194,7 +197,7 @@ func TestDetachedServerRestart(t *testing.T) {
 			}
 			f.checkAgyTrace(msg, "done")
 			f.checkSpool(record, []string{
-				"agent_group", "session_id", "text_delta", "work_trace", "text_replace", "tool_start",
+				"agent_group", "agent_group", "session_id", "text_delta", "work_trace", "text_replace", "tool_start",
 				"tool_done", "text_delta", "usage", "done",
 			})
 			if got := len(f.records()); got != 0 {
@@ -623,6 +626,7 @@ func TestDetachedServerRestart(t *testing.T) {
 			}
 			f.check(os.WriteFile(filepath.Join(f.root, "agy"), []byte(`#!/bin/sh
 set -eu
+if [ "$1" = acp ]; then echo 'unknown command "acp"' >&2; exit 1; fi
 if [ "$1" = models ]; then
   printf '%s\n' 'fixture-model-high  Fixture model (High)' 'fixture-model-low  Fixture model (Low)'
   exit 0
@@ -661,8 +665,9 @@ printf '%s\n' '{"event":"result"}'
 				f.check(err)
 				defer file.Close()
 				decoder := json.NewDecoder(file)
-				var start, first runner.Record
+				var start, probe, first runner.Record
 				f.check(decoder.Decode(&start))
+				f.check(decoder.Decode(&probe))
 				f.check(decoder.Decode(&first))
 				if first.Event == nil || first.Event.Type != "agent_group" {
 					t.Fatalf("missing first process group: %+v", first)
@@ -688,7 +693,8 @@ printf '%s\n' '{"event":"result"}'
 				t.Fatalf("unexpected final reply or session: %+v", detail.Messages[1])
 			}
 			if detached {
-				f.checkSpool(record, []string{"agent_group", "agent_group", "text_delta", "done"})
+				// Each print attempt follows an ACP probe in its own group.
+				f.checkSpool(record, []string{"agent_group", "agent_group", "agent_group", "agent_group", "text_delta", "done"})
 			}
 		})
 	}

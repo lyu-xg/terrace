@@ -140,8 +140,8 @@ func (o *Orchestrator) DispatchMCPTool(ctx context.Context, id mcp.Identity, too
 			"items": items[start:end], "total": len(items), "superseded_count": count,
 			"has_more": end < len(items), "next_cursor": end,
 		}, nil
-	case "project_memory_write":
-		return o.writeMemory(ctx, id, args)
+	case "project_memory_write", "project_memory_patch":
+		return o.writeMemory(ctx, id, tool, args)
 	case "project_memory_search":
 		items, err := o.store.SearchMemory(id.ProjectID, toolString(args, "query", ""), toolInt(args, "limit", 10))
 		return map[string]any{"results": append([]model.MemoryItem{}, items...)}, err
@@ -1307,7 +1307,7 @@ func toolInt(args map[string]any, key string, fallback int) int {
 	return value
 }
 
-func (o *Orchestrator) writeMemory(ctx context.Context, id mcp.Identity, args map[string]any) (map[string]any, error) {
+func (o *Orchestrator) writeMemory(ctx context.Context, id mcp.Identity, tool string, args map[string]any) (map[string]any, error) {
 	o.mu.Lock()
 	defer o.mu.Unlock()
 	if err := ctx.Err(); err != nil {
@@ -1315,10 +1315,6 @@ func (o *Orchestrator) writeMemory(ctx context.Context, id mcp.Identity, args ma
 	}
 	if _, err := o.availableProjectLocked(id.ProjectID); err != nil {
 		return nil, err
-	}
-	content, ok := args["content"].(string)
-	if !ok {
-		return nil, errors.New("memory content must be a string")
 	}
 	var patch model.MemoryPatch
 	if raw, present := args["pinned"]; present {
@@ -1335,8 +1331,26 @@ func (o *Orchestrator) writeMemory(ctx context.Context, id mcp.Identity, args ma
 		}
 		patch.SupersededBy = &replacement
 	}
-	item, err := o.store.UpsertMemory(id.ProjectID, toolString(args, "category", "notes"),
-		toolString(args, "key", "note"), content, id.ThreadID, patch)
+	var item *model.MemoryItem
+	var err error
+	if tool == "project_memory_patch" {
+		itemID := toolString(args, "item_id", "")
+		if itemID == "" {
+			return nil, errors.New("item_id is required")
+		}
+		expected, ok := args["expected_updated_at"].(string)
+		if _, present := args["expected_updated_at"]; present && !ok {
+			return nil, errors.New("expected_updated_at must be a string")
+		}
+		item, err = o.store.PatchMemory(id.ProjectID, itemID, patch, expected)
+	} else {
+		content, ok := args["content"].(string)
+		if !ok {
+			return nil, errors.New("memory content must be a string")
+		}
+		item, err = o.store.UpsertMemory(id.ProjectID, toolString(args, "category", "notes"),
+			toolString(args, "key", "note"), content, id.ThreadID, patch)
+	}
 	if err != nil {
 		return nil, err
 	}

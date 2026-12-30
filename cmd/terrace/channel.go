@@ -11,13 +11,12 @@ import (
 
 // The adapter identity comes exclusively from its token. Tokens shared by two
 // configured identities would make ownership depend on map iteration order.
-func readAdapterTokens(specs []string) (map[string]string, error) {
+func readAdapterTokens(specs []string, flag string, seen map[string]bool) (map[string]string, error) {
 	tokens := map[string]string{}
-	seen := map[string]bool{}
 	for _, spec := range specs {
 		id, path, ok := strings.Cut(spec, "=")
 		if !ok || strings.TrimSpace(id) == "" || path == "" {
-			return nil, errors.New("expected --channel-adapter id=token_file")
+			return nil, fmt.Errorf("expected --%s id=token_file", flag)
 		}
 		if _, dup := tokens[id]; dup {
 			return nil, fmt.Errorf("duplicate adapter ID %q", id)
@@ -27,7 +26,7 @@ func readAdapterTokens(specs []string) (map[string]string, error) {
 			return nil, err
 		}
 		if seen[token] {
-			return nil, errors.New("each adapter requires a distinct token")
+			return nil, errors.New("each adapter and recorder requires a distinct token")
 		}
 		seen[token] = true
 		tokens[id] = token

@@ -478,3 +478,40 @@ func TestWorkerUsageSeparatesCacheAndSessionDeltas(t *testing.T) {
 		}
 	}
 }
+
+func TestMemoryPatchTool(t *testing.T) {
+	o, store, _, _ := handoffFixture(t)
+	item, err := store.UpsertMemory(testProject, "notes", "release", "original", testWorker, model.MemoryPatch{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	events, stop := o.bus.Subscribe()
+	defer stop()
+	id := mcp.Identity{ThreadID: testWorker, ProjectID: testProject, Role: "worker"}
+	const tool = "project_memory_patch"
+	for _, args := range []map[string]any{
+		{"pinned": true}, {"item_id": item.ID}, {"item_id": item.ID, "pinned": "false"},
+		{"item_id": item.ID, "superseded_by": nil}, {"item_id": item.ID, "pinned": true, "expected_updated_at": false},
+	} {
+		if _, err := o.DispatchMCPTool(t.Context(), id, tool, args); err == nil {
+			t.Fatal("accepted invalid patch")
+		}
+	}
+	args := map[string]any{"item_id": item.ID, "pinned": true, "expected_updated_at": item.UpdatedAt, "content": "ignored"}
+	reply := toolCall(t, o, testWorker, "worker", tool, args)
+	saved := reply["item"].(*model.MemoryItem)
+	if reply["ok"] != true || !saved.Pinned || saved.Content != item.Content {
+		t.Fatal(reply)
+	}
+	if e := receive(t, events); e.Type != "memory.updated" || e.Data["project_id"] != testProject || e.Data["item"] != saved {
+		t.Fatal(e)
+	}
+	if _, err = o.DispatchMCPTool(t.Context(), id, tool, args); err != model.ErrMemoryConflict {
+		t.Fatal(err)
+	}
+	select {
+	case <-events:
+		t.Fatal("conflict emitted an event")
+	default:
+	}
+}

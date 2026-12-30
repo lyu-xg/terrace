@@ -24,6 +24,15 @@ func (d *Database) ChannelInventory(project string) (model.ChannelInventory, err
 	if err == nil {
 		inventory.Discoveries, err = listChannelDiscoveries(d.conn)
 	}
+	if err == nil {
+		inventory.Outbound, err = collect(d.conn, func(s scanner) (model.ChannelOutboundProgress, error) {
+			var p model.ChannelOutboundProgress
+			err := s.Scan(&p.BindingID, &p.ThreadID, &p.SeenSeq, &p.Unseen)
+			return p, err
+		}, `SELECT c.binding_id,t.id,t.outbound_seen_seq,(SELECT count(*) FROM messages m`+unseenOutbound+`)
+ FROM channel_threads c JOIN threads t ON t.id=c.thread_id
+ WHERE (?1='' OR t.project_id=?1) ORDER BY c.binding_id,t.id`, project)
+	}
 	if err != nil || project != "" {
 		return inventory, err
 	}

@@ -86,6 +86,8 @@ The operator socket and authorized Web clients accept JSON at `POST /api/channel
 
 On the adapter socket (`channel.sock`), use `POST /channel/v1/outbound/send` to queue a message or `POST /channel/v1/outbound/record` to mirror a delivery. Both require a bearer token. The token supplies the adapter ID and limits every binding, thread and conversation lookup to that adapter’s active bindings. Omit `adapter_id` or supply the matching ID. A mismatch returns HTTP 403. The adapter socket exposes no Web, operator or approval routes.
 
+For a process that only mirrors deliveries, pass `--channel-recorder ID=/path/to/token` to `terrace serve`. Repeat the flag for additional adapters. The same ID can also have a full `--channel-adapter` credential. Use a distinct random token in a private mode-0600 file for each credential. A `record_only` token permits only `POST /channel/v1/outbound/record`. Other routes return HTTP 403. Invalid credentials return HTTP 401.
+
 For example, an adapter can record a delivery with this JSON body.
 
 ```json
@@ -101,7 +103,11 @@ For example, an adapter can record a delivery with this JSON body.
 - A successful response includes `status` (`queued`, `recorded` or `duplicate`), `binding_id`, `thread_id`, `message_id`, `created_thread` and, when applicable, `outbox_id`. The boolean `created_thread` is true only when this request created a thread. A duplicate returns false and the original IDs. Check the timeline for final delivery. An unknown or disabled binding returns HTTP 404 without creating a discovery or binding.
 - Optional `sent_at` uses RFC 3339 and changes the displayed time only. Server insertion order determines what the next turn sees. Set `source_message_id` only for a message originating from an assistant turn in that thread. A completed source turn prevents redundant context injection unless the outbound record adds internal context.
 
-The timeline keeps delivery failures and silent turns visible. A silent badge means the assistant output stayed in Terrace, including when a binding was disabled during the turn. The next ordinary turn receives recent outbound records as quoted context, with at most 10 entries, 800 characters per entry and 4,000 characters overall for public excerpts. Internal notes have a separate 32 KiB budget. Terrace includes whole notes newest first and marks omissions. The context includes a notice when earlier entries are omitted. Only a successful turn that received outbound records advances the thread’s position. Failed, interrupted, read-only federation and scheduled turns leave them available for the next ordinary turn. Resetting the session starts a new context boundary. A fallback or fork can receive them in quoted transcript history instead.
+The timeline keeps delivery failures and silent turns visible. A silent badge means the assistant output stayed in Terrace, including when a binding was disabled during the turn. The next ordinary turn receives up to 10 recent outbound records as quoted context, with 800 UTF-8 bytes per body and 4,000 bytes overall for public excerpts. Only a successful turn that received outbound records advances the thread’s position. Failed, interrupted, read-only federation and scheduled turns leave them available for the next ordinary turn. Resetting the session starts a new context boundary. A fallback or fork can receive them in quoted transcript history instead.
+
+When an incoming message explicitly quotes platform message IDs, Terrace retrieves up to 10 distinct matching deliveries in the same active binding, including previously consumed records. Each quoted body gets up to 2,400 UTF-8 bytes. The 32 KiB internal note budget is shared, with explicit quotes taking priority. Terrace includes whole notes and marks omissions.
+
+`GET /api/projects/{id}/channel-bindings` returns an `outbound` array with `binding_id`, `thread_id`, `outbound_seen_seq` and `unseen_outbound_count` for each active thread. When the recent window omits or clips messages, the server logs the previous watermark, eligible count (`unseen_total`), number included and number omitted or shortened (`truncated_rows`). These logs contain no message bodies.
 
 Schema 44 stores deduplication keys in `channel_outbound_keys` and tracks each thread’s position in `threads.outbound_seen_seq`.
 

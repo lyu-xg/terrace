@@ -38,7 +38,7 @@ func TestPiStreamingResumeAndBridge(t *testing.T) {
 	req := fixtureRequest(t)
 	req.Model = "openrouter/vendor/unlisted-model:free"
 	image := filepath.Join(req.Workdir, "image.png")
-	imageData := bytes.Repeat([]byte("xyz"), 45000)
+	imageData := testPNG(t, 384, 384)
 	writeFixture(t, image, string(imageData), 0600)
 	req.Attachments = []model.Attachment{
 		{IsImage: true, MimeType: "image/png", FilePath: image},
@@ -572,4 +572,14 @@ func (w *steerMarkWatch) returned(t *testing.T) {
 	case <-time.After(5 * time.Second):
 		t.Fatal("driver did not mark the accepted steer")
 	}
+}
+
+func TestPiPromptLargeImage(t *testing.T) {
+	req := fixtureRequest(t)
+	req.Attachments = []model.Attachment{testAttachment(t, "large.png", "image/png", testPNG(t, 2064, 1024))}
+	cmd := piPrompt(req)
+	if len(cmd.Images) != 1 || cmd.Images[0].Type != "image" || cmd.Message != req.Instruction() {
+		t.Fatal("missing image or changed text")
+	}
+	checkPreview(t, cmd.Images[0].MimeType, cmd.Images[0].Data)
 }

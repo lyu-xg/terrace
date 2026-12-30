@@ -61,10 +61,7 @@ func (d *piDriver) RunTurn(ctx context.Context, req model.TurnRequest, emit func
 	if err != nil {
 		return err
 	}
-	prompt, err := piPrompt(req)
-	if err != nil {
-		return err
-	}
+	prompt := piPrompt(req)
 
 	input, stdin, err := os.Pipe()
 	if err != nil {
@@ -234,22 +231,13 @@ type piCommand struct {
 	StreamingBehavior string    `json:"streamingBehavior,omitempty"`
 }
 
-func piPrompt(req model.TurnRequest) (piCommand, error) {
-	prompt := piCommand{ID: "prompt", Type: "prompt", Message: req.Instruction()}
-	for _, attachment := range req.Attachments {
-		if !attachment.IsImage {
-			continue
-		}
-		switch attachment.MimeType {
-		case "image/png", "image/jpeg", "image/gif", "image/webp":
-			data, err := os.ReadFile(attachment.FilePath)
-			if err != nil {
-				return piCommand{}, fmt.Errorf("read Pi image attachment: %w", err)
-			}
-			prompt.Images = append(prompt.Images, piImage{Type: "image", Data: data, MimeType: attachment.MimeType})
-		}
+func piPrompt(req model.TurnRequest) piCommand {
+	text, images := inlineMedia(req, inlineEncodedBudget)
+	prompt := piCommand{ID: "prompt", Type: "prompt", Message: text}
+	for _, img := range images {
+		prompt.Images = append(prompt.Images, piImage{Type: "image", Data: img.data, MimeType: img.mime})
 	}
-	return prompt, nil
+	return prompt
 }
 
 type piSteer struct {

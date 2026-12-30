@@ -2,6 +2,7 @@ package driver
 
 import (
 	"context"
+	"encoding/base64"
 	"encoding/json"
 	"errors"
 	"os"
@@ -131,7 +132,8 @@ func TestAgyACPSession(t *testing.T) {
 			extra := t.TempDir()
 			req.ExtraDirs = []string{req.Workdir, extra, filepath.Join(extra, "missing")}
 			path := filepath.Join(extra, "image")
-			writeFixture(t, path, "abc", 0600)
+			raw := testPNG(t, 16, 16)
+			writeFixture(t, path, string(raw), 0600)
 			req.Attachments = []model.Attachment{{FilePath: path, IsImage: true, MimeType: "image/png"}}
 			d := fakeAgyACP(t, req, `
 read_frame model
@@ -166,7 +168,7 @@ finish 10
 				t.Fatal("wrong model")
 			}
 			blocks := asArray(asObject(acpFrame(t, req, "prompt")["params"])["prompt"])
-			if len(blocks) != 2 || asObject(blocks[0])["text"] != req.Instruction() || asObject(blocks[1])["data"] != "YWJj" || asObject(blocks[1])["mimeType"] != "image/png" {
+			if len(blocks) != 2 || asObject(blocks[0])["text"] != req.Instruction() || asObject(blocks[1])["data"] != base64.StdEncoding.EncodeToString(raw) || asObject(blocks[1])["mimeType"] != "image/png" {
 				t.Fatal(blocks)
 			}
 		})
@@ -492,5 +494,91 @@ exec sleep 30
 	events := runTurn(t, d, req)
 	if !slices.Contains(eventTypes(events), "error") {
 		t.Fatal(events)
+	}
+}
+
+const acpMediaError = `{"code":-32602,"message":"Invalid prompt: prompt[5]: total inline media exceeds 30MB limit"}`
+
+func TestAgyACPMediaRetry(t *testing.T) {
+	req := fixtureRequest(t)
+	att := testAttachment(t, "sample.png", "image/png", testPNG(t, 8, 8))
+	req.Attachments = []model.Attachment{att, att, testAttachment(t, "broken.jpg", "image/jpeg", nil)}
+	d := fakeAgyACP(t, req, `
+read_frame prompt
+echo '{"jsonrpc":"2.0","id":10,"error":`+acpMediaError+`}'
+read_frame retry
+text a recovered
+finish 11
+`)
+	events := runTurn(t, d, req)
+	if !slices.Equal(eventTypes(events), []string{"session_id", "text_delta", "done"}) || events[2].Data["response"] != "recovered" {
+		t.Fatal(events)
+	}
+	first, second := acpFrame(t, req, "prompt"), acpFrame(t, req, "retry")
+	for i, frame := range []object{first, second} {
+		if tokens(frame["id"]) != 10+i || frame["method"] != "session/prompt" || asObject(frame["params"])["sessionId"] != "sample" {
+			t.Fatal(frame)
+		}
+	}
+	before := asArray(asObject(first["params"])["prompt"])
+	after := asArray(asObject(second["params"])["prompt"])
+	if len(before) != 3 || asObject(before[1])["type"] != "image" || asObject(before[2])["type"] != "image" || len(after) != 1 || asObject(after[0])["type"] != "text" {
+		t.Fatal(before, after)
+	}
+	original := asString(asObject(before[0])["text"])
+	retry := asString(asObject(after[0])["text"])
+	if !strings.HasPrefix(original, req.Instruction()) || !strings.Contains(original, "broken.jpg") || !strings.HasPrefix(retry, original) || !strings.Contains(retry, "Inline images omitted") {
+		t.Fatal(original, retry)
+	}
+}
+
+func TestAgyACPMediaRetryBlocked(t *testing.T) {
+	for _, tc := range []struct{ name, progress string }{
+		{"running", `update '{"sessionUpdate":"tool_call","toolCallId":"one","status":"in_progress"}'`},
+		{"completed", `update '{"sessionUpdate":"tool_call","toolCallId":"one"}'
+update '{"sessionUpdate":"tool_call_update","toolCallId":"one","status":"completed"}'`},
+		{"update only", `update '{"sessionUpdate":"tool_call_update","toolCallId":"one","status":"failed"}'`},
+		{"missing tool ID", `update '{"sessionUpdate":"tool_call"}'`},
+		{"permission", `echo '{"id":99,"method":"session/request_permission","params":{"sessionId":"sample","toolCall":{}}}'
+read_frame permission`},
+		{"text", "text a started"},
+		{"thought", `update '{"sessionUpdate":"agent_thought_chunk","content":{"type":"text","text":"started"}}'`},
+		{"no image", ""},
+		{"already retried", ""},
+		{"rate limit", ""},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			req := fixtureRequest(t)
+			if tc.name != "no image" {
+				req.Attachments = []model.Attachment{testAttachment(t, "sample.png", "image/png", testPNG(t, 8, 8))}
+			}
+			rejection := acpMediaError
+			want := "total inline media exceeds"
+			if tc.name == "rate limit" {
+				want = "media rate limit reached"
+				rejection = `{"message":"media rate limit reached"}`
+			}
+			script := "read_frame prompt\n" + tc.progress + "\n" + `echo '{"id":10,"error":` + rejection + `}'`
+			if tc.name == "already retried" {
+				script += `
+read_frame retry
+echo '{"id":11,"error":` + rejection + `}'`
+			}
+			d := fakeAgyACP(t, req, script+`
+if IFS= read -r line; then
+ echo unexpected > extra
+fi
+`)
+			events := runTurn(t, d, req)
+			if !strings.Contains(asString(eventData(t, events, "error")["error"]), want) || slices.Contains(eventTypes(events), "done") {
+				t.Fatal(events)
+			}
+			if _, err := os.Stat(filepath.Join(req.Workdir, "extra")); !os.IsNotExist(err) {
+				t.Fatal("unexpected replay")
+			}
+			if tc.name == "already retried" && tokens(acpFrame(t, req, "retry")["id"]) != 11 {
+				t.Fatal("missing first retry")
+			}
+		})
 	}
 }

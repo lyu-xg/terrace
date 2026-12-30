@@ -9,10 +9,12 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"regexp"
 	"strings"
 	"sync"
 	"time"
 
+	"github.com/lyu-xg/terrace/internal/mcp"
 	"github.com/lyu-xg/terrace/internal/model"
 )
 
@@ -65,6 +67,7 @@ type agyACP struct {
 	writeErr        chan error
 	unrestricted    bool
 	promptID        int
+	mediaRetryText  string // Cleared permanently on progress, steer or retry.
 	pending         *agyCorrection
 	previousDone    bool
 	messageID       string
@@ -104,6 +107,7 @@ func (a *agyACP) callback(frame object) {
 		reply["error"] = object{"code": -32601, "message": "method not found"}
 	} else {
 		p := asObject(frame["params"])
+		a.mediaRetryText = "" // A permission request can precede tool_call.
 		tool := asObject(p["toolCall"])
 		args := asObject(tool["rawInput"])
 		allow := a.unrestricted || (tool["name"] == "call_mcp_tool" && args["ServerName"] == "project_hub")
@@ -236,22 +240,13 @@ func agySessionParams(req model.TurnRequest, bridge mcpServer) object {
 		"_meta": object{"antigravity": object{"systemPrompt": object{"append": req.SystemContext}}}}
 }
 
-func agyPrompt(text string, attachments []model.Attachment) ([]object, error) {
+func agyPrompt(req model.TurnRequest) []object {
+	text, images := inlineMedia(req, inlineEncodedBudget)
 	blocks := []object{{"type": "text", "text": text}}
-	for _, att := range attachments {
-		if !att.IsImage {
-			continue
-		}
-		switch att.MimeType {
-		case "image/png", "image/jpeg", "image/gif", "image/webp":
-			data, err := os.ReadFile(att.FilePath)
-			if err != nil {
-				return nil, fmt.Errorf("read agy image: %w", err)
-			}
-			blocks = append(blocks, object{"type": "image", "mimeType": att.MimeType, "data": data})
-		}
+	for _, img := range images {
+		blocks = append(blocks, object{"type": "image", "mimeType": img.mime, "data": img.data})
 	}
-	return blocks, nil
+	return blocks
 }
 
 // Only startup uses lockstep requests. Once a prompt is in flight the
@@ -353,14 +348,15 @@ func (a *agyACP) connect(ctx context.Context, req model.TurnRequest, bridge mcpS
 	return nil
 }
 
+// Only size rejections qualify. In particular, an unrelated rate limit
+// must never trigger a second prompt.
+var agyMediaLimit = regexp.MustCompile(`(?i)\b(media|images?|prompt)( (payload|size|data|content|bytes|length|count))* (exceeds?\b|too large\b|is too large\b|(?:[0-9.]+\s*[kmgt]?i?b )?limit\b)`)
+
 func (a *agyACP) loop(ctx context.Context, req model.TurnRequest, bridge mcpServer, name, effort string, key agyKey) error {
 	if err := a.connect(ctx, req, bridge, name, effort); err != nil {
 		return err
 	}
-	blocks, err := agyPrompt(req.Instruction(), req.Attachments)
-	if err != nil {
-		return err
-	}
+	blocks := agyPrompt(req)
 	if req.ThreadID != "" {
 		if _, busy := agyActive.LoadOrStore(key, a); busy {
 			return errors.New("agy turn already active")
@@ -369,6 +365,11 @@ func (a *agyACP) loop(ctx context.Context, req model.TurnRequest, bridge mcpServ
 	}
 	if err := ctx.Err(); err != nil {
 		return err
+	}
+	// Only the initial request carries images. Retain its text alone and
+	// disarm the fallback as soon as any work might have started.
+	if len(blocks) > 1 {
+		a.mediaRetryText = asString(blocks[0]["text"]) + "\n[Inline images omitted because the prompt exceeded the media size limit.]"
 	}
 	a.promptID = 10
 	if err := a.request(a.promptID, "session/prompt", object{"sessionId": a.sessionID, "prompt": blocks}); err != nil {
@@ -390,6 +391,7 @@ func (a *agyACP) loop(ctx context.Context, req model.TurnRequest, bridge mcpServ
 				c.answer <- errors.New("steer already pending")
 				continue
 			}
+			a.mediaRetryText = ""
 			blocks := []object{{"type": "text", "text": c.text}}
 			if err := a.request(a.promptID+1, "session/prompt", object{"sessionId": a.sessionID, "prompt": blocks}); err != nil {
 				c.answer <- err
@@ -418,7 +420,19 @@ func (a *agyACP) loop(ctx context.Context, req model.TurnRequest, bridge mcpServ
 				continue
 			}
 			if e := asObject(frame["error"]); e != nil {
-				err := errors.New(a.redact(firstText(e["message"], "RPC rejected")))
+				message := a.redact(firstText(e["message"], "RPC rejected"))
+				activity := bridge.Env[mcp.ToolActivityPathEnv]
+				if a.mediaRetryText != "" && id == a.promptID && ctx.Err() == nil &&
+					agyMediaLimit.MatchString(message) && (activity == "" || agyNoMCPCalls(activity)) {
+					textOnly := []object{{"type": "text", "text": a.mediaRetryText}}
+					a.mediaRetryText = ""
+					a.promptID++
+					if err := a.request(a.promptID, "session/prompt", object{"sessionId": a.sessionID, "prompt": textOnly}); err != nil {
+						return err
+					}
+					continue
+				}
+				err := errors.New(message)
 				if a.pending != nil && id == a.promptID {
 					a.pending.answer <- err
 					a.pending = nil
@@ -461,7 +475,12 @@ func (a *agyACP) update(u object) {
 	msg := asString(u["messageId"])
 	toolID := asString(u["toolCallId"])
 	switch kind {
-	case "agent_message_chunk", "agent_thought_chunk", "tool_call", "tool_call_update":
+	case "tool_call", "tool_call_update":
+		a.mediaRetryText = ""
+	case "agent_message_chunk", "agent_thought_chunk":
+		if toolID != "" || asString(asObject(u["content"])["text"]) != "" {
+			a.mediaRetryText = ""
+		}
 	default:
 		return
 	}

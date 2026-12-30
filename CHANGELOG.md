@@ -4,6 +4,17 @@ This changelog follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) 
 
 ## [Unreleased]
 
+## [1.5.11] - 2026-12-30
+
+### Fixed
+
+- **Feishu rich-text Markdown currency escaping (`channel-feishu`)**: escape unescaped currency dollar signs (single `$` followed by an ASCII digit, outside fenced/inline code, `<at>` mentions, bare URLs, CommonMark §6.3 link destinations/titles, and `$$` display math) to `\$` strictly when building Feishu `post` (`tag: "md"`) payloads, preventing Feishu's client Markdown parser from treating even counts of `$` on a line as inline math and breaking adjacent `**...**` bold spans. Plain-text sends, spool segments, and `230001`/`230025` text fallback retries remain unescaped, and `wireSize` budgets for the extra escape bytes under Feishu's 30 KB post limit (#224).
+
+### Notes
+
+- Zero database migration (SQLite Schema 55 unchanged from `v1.5.0`–`v1.5.10`).
+- This release only changes `contrib/channel-feishu/`; core `terrace` server behavior is identical to `v1.5.10`.
+
 ## [1.5.10] - 2026-12-30
 
 ### Changed

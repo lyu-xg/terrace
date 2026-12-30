@@ -77,7 +77,7 @@ func TestClaudeStreamJSONSingleTurnImageResumeAndCleanup(t *testing.T) {
 	req.ExtraDirs = []string{extraDir}
 
 	imagePath := filepath.Join(req.Workdir, "large.png")
-	imageData := bytes.Repeat([]byte("pngdata"), 20000) // >130 KiB, larger than Linux pipe buffer
+	imageData := testPNG(t, 384, 384) // >130 KiB, larger than Linux pipe buffer
 	writeFixture(t, imagePath, string(imageData), 0600)
 	req.Attachments = []model.Attachment{
 		{IsImage: true, MimeType: "image/png", FilePath: imagePath},
@@ -1704,4 +1704,23 @@ sleep 60
 			t.Fatalf("done response = %q", got)
 		}
 	})
+}
+
+func TestClaudeInitialFrameLargeImage(t *testing.T) {
+	req := fixtureRequest(t)
+	req.Attachments = []model.Attachment{testAttachment(t, "large.png", "image/png", testPNG(t, 2064, 1024))}
+	frame, err := claudeInitialFrame(req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	content := frame.Message.Content
+	if len(content) != 2 || content[0].Source == nil || content[1].Text != req.Instruction() {
+		t.Fatal("missing image or changed text")
+	}
+	source := content[0].Source
+	data, err := base64.StdEncoding.DecodeString(source.Data)
+	if err != nil {
+		t.Fatal(err)
+	}
+	checkPreview(t, source.MediaType, data)
 }

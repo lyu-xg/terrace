@@ -1,6 +1,7 @@
 package driver
 
 import (
+	"encoding/base64"
 	"encoding/json"
 	"os"
 	"os/exec"
@@ -120,17 +121,18 @@ func TestChatNativeImages(t *testing.T) {
 	t.Setenv("HOME", t.TempDir())
 	root := filepath.Join(t.TempDir(), "chat-sandbox")
 	file := filepath.Join(t.TempDir(), "input.png")
-	if err := os.WriteFile(file, []byte("bytes"), 0600); err != nil {
+	raw := testPNG(t, 16, 16)
+	if err := os.WriteFile(file, raw, 0600); err != nil {
 		t.Fatal(err)
 	}
 	req := model.TurnRequest{Role: "chat", ThreadID: "chat_a", Attachments: []model.Attachment{{IsImage: true, MimeType: "image/png", FilePath: file}}}
 	frame, err := claudeInitialFrame(req)
-	if err != nil || frame.Message.Content[0].Source.Data != "Ynl0ZXM=" {
+	if err != nil || frame.Message.Content[0].Source == nil || frame.Message.Content[0].Source.Data != base64.StdEncoding.EncodeToString(raw) {
 		t.Fatal(err, frame)
 	}
-	pi, err := piPrompt(req)
-	if err != nil || len(pi.Images) != 1 || string(pi.Images[0].Data) != "bytes" {
-		t.Fatal(err, pi)
+	pi := piPrompt(req)
+	if len(pi.Images) != 1 || string(pi.Images[0].Data) != string(raw) {
+		t.Fatal(pi)
 	}
 	cleanup, err := chatsandbox.Prepare(t.Context(), root, "codex", &req)
 	if err != nil {

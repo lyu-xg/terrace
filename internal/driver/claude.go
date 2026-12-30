@@ -270,28 +270,18 @@ func claudeInitialFrame(req model.TurnRequest) (claudeInputFrame, error) {
 	if err != nil {
 		return claudeInputFrame{}, fmt.Errorf("generate Claude command UUID: %w", err)
 	}
+	text, images := inlineMedia(req, inlineEncodedBudget)
 	var blocks []claudeContentBlock
-	for _, attachment := range req.Attachments {
-		if !attachment.IsImage {
-			continue
-		}
-		switch attachment.MimeType {
-		case "image/png", "image/jpeg", "image/gif", "image/webp":
-			data, err := os.ReadFile(attachment.FilePath)
-			if err != nil {
-				return claudeInputFrame{}, fmt.Errorf("read Claude image attachment: %w", err)
-			}
-			blocks = append(blocks, claudeContentBlock{
-				Type: "image",
-				Source: &claudeImageSource{
-					Type:      "base64",
-					MediaType: attachment.MimeType,
-					Data:      base64.StdEncoding.EncodeToString(data),
-				},
-			})
-		}
+	for _, img := range images {
+		blocks = append(blocks, claudeContentBlock{
+			Type: "image",
+			Source: &claudeImageSource{
+				Type:      "base64",
+				MediaType: img.mime,
+				Data:      base64.StdEncoding.EncodeToString(img.data),
+			},
+		})
 	}
-	text := req.Instruction()
 	if text != "" || len(blocks) == 0 {
 		blocks = append(blocks, claudeContentBlock{Type: "text", Text: text})
 	}

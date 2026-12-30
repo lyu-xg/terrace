@@ -4,6 +4,17 @@ This changelog follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) 
 
 ## [Unreleased]
 
+## [1.5.10] - 2026-12-30
+
+### Changed
+
+- **Disposable cache cleanup for \`cleanup_worktree=true\`**: share a strict ignored-file safety classifier across \`BranchReview\`, \`land_worker_thread\`, \`resolve_worker_thread\`, and Janitor so clean merged worktrees containing only disposable build/test caches under git-ignored directories or unmodified \`PrepareWorktree\` setup copies are removed immediately instead of blocked by \`cleanup_files\`, while continuing to protect non-cache ignored outputs, credentials, nested \`.git\` repositories, and special files (#222).
+- **Janitor recovery for \`resolved\` worktrees**: add \`resolved_idle_hours\` (default \`24\`, backward compatible with existing \`janitor.json\`, configurable in Settings -> Disk), archive unmerged \`local\` commits on expired \`resolved\` workers into verified incremental Git bundles (\`.bundle\`, expired alongside \`.tar.zst\` under \`retention_days\`, with rollback on publish failure and unmerged branch refs preserved) before removing the checkout, safely skip external symlink targets without deleting them, and reconcile missing \`resolved\` checkouts to \`worktree_cleaned=1\` without changing thread activity dates (#222).
+
+### Notes
+
+- Zero database migration (SQLite Schema 55 unchanged from \`v1.5.0\`–\`v1.5.9\`).
+
 ## [1.5.9] - 2026-12-30
 
 ### Changed

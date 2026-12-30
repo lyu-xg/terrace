@@ -212,6 +212,7 @@ type activeTurn struct {
 	quotaError        map[string]any
 	switching         bool
 	history           string
+	historyIDs        map[string]bool
 	outboundSeenSeq   int64
 	peerTools         sync.RWMutex // a forward waits for admitted tools and excludes later work
 	forwarded         *model.PeerHop

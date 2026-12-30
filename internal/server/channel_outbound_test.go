@@ -295,3 +295,36 @@ func TestChannelOutboundOpenTopic(t *testing.T) {
 		}
 	}
 }
+
+func TestChannelRecorderScope(t *testing.T) {
+	f := setup(t, nil, "")
+	p, c, err := f.store.CreateProject(model.Project{Name: "Example", WorkspacePath: t.TempDir()})
+	must(t, err)
+	b, err := f.s.orch.BindChannel(model.ChannelBinding{ProjectID: p.ID, ThreadID: c.ID, AdapterID: "bot", ConversationID: "room", ConversationKind: "group"}, false)
+	must(t, err)
+	full := map[string]string{"bot": "full"}
+	h := f.s.ChannelHandlerWithRecorders(full, map[string]string{"bot": "rec", "other": "separate"})
+	rec := fakeAdapter{h, "rec"}
+	const record = "/channel/v1/outbound/record"
+	in := model.ChannelOutboundInput{BindingID: b.ID, Content: "notice", PlatformMessageID: "m1"}
+	for _, route := range []string{
+		"POST outbound/send", "GET outbound/record", "POST events", "GET outbox",
+		"POST outbox/x/ack", "POST outbox/dead/claim", "GET bindings", "POST discoveries",
+		"GET discoveries", "POST resolve", "POST attachments", "GET unknown",
+	} {
+		method, path, _ := strings.Cut(route, " ")
+		rec.expect(t, method, "/channel/v1/"+path, nil, 403)
+	}
+	fakeAdapter{h, "bad"}.expect(t, "POST", record, in, 401)
+	fakeAdapter{h, "separate"}.expect(t, "POST", record, in, 404)
+	in.AdapterID = "other"
+	rec.expect(t, "POST", record, in, 403)
+	in.AdapterID = ""
+	rec.expect(t, "POST", record, in, 200)
+	fakeAdapter{h, "full"}.expect(t, "GET", "/channel/v1/bindings", nil, 200)
+	ambiguous := f.s.ChannelHandlerWithRecorders(full, map[string]string{"other": "full"})
+	fakeAdapter{ambiguous, "full"}.expect(t, "POST", record, in, 401)
+	inv := decodeResponse[model.ChannelInventory](t, f.request("GET", "/api/projects/"+p.ID+"/channel-bindings", nil, 200))
+	eq(t, len(inv.Outbound), 1)
+	eq(t, inv.Outbound[0], model.ChannelOutboundProgress{ThreadID: c.ID, BindingID: b.ID, Unseen: 1})
+}

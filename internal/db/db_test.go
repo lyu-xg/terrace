@@ -2052,3 +2052,54 @@ func TestProjectUnreadCount(t *testing.T) {
 	check(t, err)
 	assertCount(0)
 }
+
+func TestPatchMemory(t *testing.T) {
+	d := openTestDB(t)
+	p, c := createProject(t, d)
+	other, _ := createProject(t, d)
+	original, err := d.UpsertMemory(p.ID, "status", "release", "Searchable details", c.ID, model.MemoryPatch{})
+	check(t, err)
+	pin := model.MemoryPatch{Pinned: pointer(true)}
+	for _, patch := range []model.MemoryPatch{{}, {SupersededBy: pointer(" " + original.ID + " ")}} {
+		if _, err = d.PatchMemory(p.ID, original.ID, patch, ""); err == nil {
+			t.Fatal("accepted invalid patch")
+		}
+	}
+	for _, key := range [][2]string{{other.ID, original.ID}, {p.ID, "absent"}} {
+		_, err = d.PatchMemory(key[0], key[1], pin, "stale")
+		equal(t, err, model.ErrMemoryNotFound)
+	}
+	// Two competing writes with the same version must have a single winner.
+	results := make(chan error, 2)
+	for range 2 {
+		go func() {
+			_, err := d.PatchMemory(p.ID, original.ID, pin, original.UpdatedAt)
+			results <- err
+		}()
+	}
+	first, second := <-results, <-results
+	if first != nil {
+		first, second = second, first
+	}
+	check(t, first)
+	equal(t, second, model.ErrMemoryConflict)
+	saved, err := d.PatchMemory(p.ID, original.ID, model.MemoryPatch{SupersededBy: pointer(" next ")}, "")
+	check(t, err)
+	want := *original
+	want.Pinned, want.SupersededBy, want.UpdatedAt = true, "next", saved.UpdatedAt
+	equal(t, *saved, want)
+	_, err = d.PatchMemory(p.ID, original.ID, model.MemoryPatch{Pinned: pointer(false)}, original.UpdatedAt)
+	equal(t, err, model.ErrMemoryConflict)
+	hits, err := d.SearchMemory(p.ID, "Searchable", 1)
+	check(t, err)
+	equal(t, len(hits), 1)
+	equal(t, hits[0].Pinned, true)
+	equal(t, hits[0].SupersededBy, "next")
+	restored, err := d.PatchMemory(p.ID, original.ID, model.MemoryPatch{Pinned: pointer(false), SupersededBy: pointer("")}, saved.UpdatedAt)
+	check(t, err)
+	if restored.UpdatedAt <= saved.UpdatedAt {
+		t.Fatal("version did not advance")
+	}
+	original.UpdatedAt = restored.UpdatedAt
+	equal(t, *restored, *original)
+}

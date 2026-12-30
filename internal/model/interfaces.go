@@ -10,6 +10,8 @@ import (
 var (
 	ErrCoordinatorInUse      = errors.New("Coordinator has active workers, open requests, undelivered updates or pending project messages")
 	ErrDefaultCoordinator    = errors.New("the default Coordinator cannot be resolved or deleted")
+	ErrMemoryConflict        = errors.New("memory update conflict: updated_at changed")
+	ErrMemoryNotFound        = errors.New("memory item not found")
 	ErrRepoConflict          = errors.New("repository name or path is already in use")
 	ErrRepoInUse             = errors.New("repository is in use by non-resolved workers")
 	ErrDefaultRepo           = errors.New("choose another default repository before removing this one")
@@ -276,6 +278,7 @@ type Store interface {
 	// Shared Project Memory
 	ListMemory(projectID, category string) ([]MemoryItem, error)
 	ListMemoryFiltered(projectID, category string, includeSuperseded bool) ([]MemoryItem, int, error)
+	PatchMemory(projectID, itemID string, patch MemoryPatch, expectedUpdatedAt string) (*MemoryItem, error)
 	UpsertMemory(projectID, category, key, content, authorThreadID string, patch MemoryPatch) (*MemoryItem, error)
 	DeleteMemory(projectID, itemID string) (bool, error)
 	SearchMemory(projectID, query string, limit int) ([]MemoryItem, error)

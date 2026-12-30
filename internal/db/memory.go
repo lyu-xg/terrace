@@ -8,6 +8,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"time"
 	"unicode"
 
 	"github.com/lyu-xg/terrace/internal/model"
@@ -81,6 +82,52 @@ func (d *Database) UpsertMemory(projectID, category, key, content, authorThreadI
 		}
 		_, err = tx.Exec("INSERT INTO memory_fts (item_id, project_id, category, key, content) VALUES (?, ?, ?, ?, ?)",
 			item.ID, item.ProjectID, item.Category, item.Key, item.Content)
+		return &item, err
+	})
+	if err != nil {
+		return nil, err
+	}
+	d.refreshMemoryMirror(projectID)
+	return saved, nil
+}
+
+// PatchMemory changes snapshot metadata without rewriting the body or FTS index.
+func (d *Database) PatchMemory(projectID, itemID string, patch model.MemoryPatch, expectedUpdatedAt string) (*model.MemoryItem, error) {
+	if patch.Pinned == nil && patch.SupersededBy == nil {
+		return nil, errors.New("provide pinned or superseded_by")
+	}
+	if patch.SupersededBy != nil {
+		replacement := strings.TrimSpace(*patch.SupersededBy)
+		if replacement == itemID {
+			return nil, errors.New("a memory item cannot supersede itself")
+		}
+		patch.SupersededBy = &replacement
+	}
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	saved, err := transaction(d.conn, func(tx *sql.Tx) (*model.MemoryItem, error) {
+		var current string
+		err := tx.QueryRow("SELECT updated_at FROM memory_items WHERE id=? AND project_id=?", itemID, projectID).Scan(&current)
+		if errors.Is(err, sql.ErrNoRows) {
+			return nil, model.ErrMemoryNotFound
+		}
+		if err != nil {
+			return nil, err
+		}
+		// Advance the version even for two writes in the same microsecond.
+		updated := now()
+		if updated <= current {
+			if prev, err := time.Parse(time.RFC3339Nano, current); err == nil {
+				updated = prev.Add(time.Microsecond).UTC().Format(timestampLayout)
+			}
+		}
+		item, err := scanMemory(tx.QueryRow(`UPDATE memory_items SET pinned=coalesce(?1,pinned),
+ superseded_by=coalesce(?2,superseded_by),updated_at=?3
+ WHERE id=?4 AND project_id=?5 AND (?6='' OR updated_at=?6)
+ RETURNING `+memoryColumns+", ''", patch.Pinned, patch.SupersededBy, updated, itemID, projectID, expectedUpdatedAt))
+		if errors.Is(err, sql.ErrNoRows) {
+			return nil, model.ErrMemoryConflict
+		}
 		return &item, err
 	})
 	if err != nil {

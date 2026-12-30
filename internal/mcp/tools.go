@@ -94,6 +94,14 @@ var sharedTools = []toolDefinition{
 			"pinned":        {Type: "boolean", Description: "Prioritize this current project fact in the default snapshot. Omit to keep its existing value."},
 			"superseded_by": {Type: "string", Description: "Replacement entry ID or category and key. Superseded entries stay searchable but leave the snapshot. Set to an empty string to restore an entry."},
 		}, "category", "key", "content"),
+	defineTool("project_memory_patch",
+		"Update pinned or superseded_by on an existing Shared Project Memory item. Omitted fields stay unchanged.",
+		map[string]toolProperty{
+			"item_id":             {Type: "string", Description: "Memory item ID in this project."},
+			"pinned":              {Type: "boolean", Description: "Prioritize this item in the default snapshot."},
+			"superseded_by":       {Type: "string", Description: "Replacement ID or category and key. Use an empty string to restore."},
+			"expected_updated_at": {Type: "string", Description: "Pass the last observed updated_at to reject a concurrent change."},
+		}, "item_id"),
 	defineTool("project_memory_search",
 		"Full-text search across Shared Project Memory.",
 		map[string]toolProperty{

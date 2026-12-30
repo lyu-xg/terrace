@@ -88,16 +88,21 @@ func TestChannelCLICutover(t *testing.T) {
 	f := newDetachedFixture(t, terraceTestBinary(t))
 	tokenFile, adapterSocket := filepath.Join(f.root, "token"), filepath.Join(f.root, "adapter.sock")
 	f.check(os.WriteFile(tokenFile, []byte("fixture-token"), 0600))
-	f.start("--channel-uds", adapterSocket, "--channel-adapter", "mock="+tokenFile)
+	recFile := filepath.Join(f.root, "recorder")
+	otherFile := filepath.Join(f.root, "other")
+	f.check(os.WriteFile(recFile, []byte("recorder-token"), 0600))
+	f.check(os.WriteFile(otherFile, []byte("other-token"), 0600))
+	f.start("--channel-uds", adapterSocket, "--channel-adapter", "mock="+tokenFile,
+		"--channel-recorder", "mock="+recFile, "--channel-recorder", "other="+otherFile)
 	adapter := &http.Client{Transport: &http.Transport{DialContext: func(ctx context.Context, _, _ string) (net.Conn, error) {
 		return (&net.Dialer{}).DialContext(ctx, "unix", adapterSocket)
 	}}}
 	defer adapter.CloseIdleConnections()
-	postAdapter := func(path, body string, want int) {
+	postAdapter := func(token, path, body string, want int) {
 		t.Helper()
 		req, err := http.NewRequestWithContext(t.Context(), "POST", "http://localhost"+path, strings.NewReader(body))
 		f.check(err)
-		req.Header.Set("Authorization", "Bearer fixture-token")
+		req.Header.Set("Authorization", "Bearer "+token)
 		req.Header.Set("Content-Type", "application/json")
 		resp, err := adapter.Do(req)
 		f.check(err)
@@ -106,8 +111,10 @@ func TestChannelCLICutover(t *testing.T) {
 			t.Fatalf("adapter POST %s: %s", path, resp.Status)
 		}
 	}
-	postAdapter("/channel/v1/discoveries", `{"id":"room","kind":"group","title":"Build room"}`, 200)
-	postAdapter("/api/channel-bindings/apply", `{"bindings":[]}`, 404)
+	postAdapter("recorder-token", "/channel/v1/outbound/send", "{}", 403)
+	postAdapter("other-token", "/channel/v1/events", "{}", 403)
+	postAdapter("fixture-token", "/channel/v1/discoveries", `{"id":"room","kind":"group","title":"Build room"}`, 200)
+	postAdapter("fixture-token", "/api/channel-bindings/apply", `{"bindings":[]}`, 404)
 	var created struct {
 		Project     model.Project
 		Coordinator model.Thread

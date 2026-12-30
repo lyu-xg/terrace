@@ -278,10 +278,24 @@ type ChannelPlanResult struct {
 	Error          string         `json:"error,omitempty"`
 }
 
+type ChannelOutboundWindow struct {
+	Rows    []Message
+	SeenSeq int64
+	Total   int
+}
+
+type ChannelOutboundProgress struct {
+	BindingID string `json:"binding_id"`
+	ThreadID  string `json:"thread_id"`
+	SeenSeq   int64  `json:"outbound_seen_seq"`
+	Unseen    int    `json:"unseen_outbound_count"`
+}
+
 type ChannelInventory struct {
-	CoordinatorTitles map[string]string  `json:"coordinator_titles,omitempty"`
-	Bindings          []ChannelBinding   `json:"bindings"`
-	Discoveries       []ChannelDiscovery `json:"discoveries"`
+	Outbound          []ChannelOutboundProgress `json:"outbound"`
+	CoordinatorTitles map[string]string         `json:"coordinator_titles,omitempty"`
+	Bindings          []ChannelBinding          `json:"bindings"`
+	Discoveries       []ChannelDiscovery        `json:"discoveries"`
 }
 
 type AutoBindPolicy struct {
@@ -339,7 +353,8 @@ type ChannelStore interface {
 	ClaimChannelDeadNotice(adapter string) (*ChannelDeadNotice, error)
 	ClaimChannelOutbox(adapter string, limit int) ([]ChannelItem, []ChannelLeaseExpiry, error)
 	CreateChannelOutbound(input ChannelOutboundInput, ready ChannelAdmissionCheck) (ChannelOutboundResult, error)
-	ListUnseenChannelOutbound(threadID, beforeMsgID, historyAfterID string, limit int) ([]Message, error)
+	ListUnseenChannelOutbound(threadID, beforeMsgID, historyAfterID string, limit int) (ChannelOutboundWindow, error)
+	QuotedChannelOutbound(threadID, bindingID string, ids []string, limit int) ([]Message, error)
 	AckChannelOutbox(adapter, id string, ack ChannelAck) (*Thread, *Message, error)
 	AddChannelAttachment(adapter, conversation, binding string, a Attachment) (*Attachment, error)
 	CreateChannelTurn(assistant Message, input *Message, queueIDs, reportIDs []string) (*Message, *Message, error)

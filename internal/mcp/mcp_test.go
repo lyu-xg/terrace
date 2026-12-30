@@ -476,7 +476,7 @@ func assertToolCatalog(t *testing.T, result json.RawMessage, roleTools []string)
 	if err := json.Unmarshal(result, &catalog); err != nil {
 		t.Fatal(err)
 	}
-	want := append(append([]string{}, roleTools...), "request_approval", "project_memory_list", "project_memory_write",
+	want := append(append([]string{}, roleTools...), "request_approval", "project_memory_list", "project_memory_write", "project_memory_patch",
 		"project_memory_search", "project_library_search", "project_library_read", "project_library_promote_artifact", "project_library_promote_file", "read_board", "update_board")
 	var names []string
 	for _, tool := range catalog.Tools {

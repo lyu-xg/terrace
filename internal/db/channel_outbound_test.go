@@ -88,6 +88,20 @@ func TestChannelOutboundDedupeRoutingAndAck(t *testing.T) {
 	if !rec.Created || rec.ThreadID == b.ThreadID || rec.Thread.Role != "coordinator" {
 		t.Fatal(rec)
 	}
+	// A topic in this binding can quote the original proactive delivery.
+	quotes, err := d.QuotedChannelOutbound(rec.ThreadID, b.ID, []string{"request", "p1", "p2", "p4"}, 10)
+	check(t, err)
+	equal(t, len(quotes), 2)
+	equal(t, quotes[0].ID, sent.MessageID)
+	equal(t, quotes[0].Content, "first")
+	equal(t, quotes[1].ID, rec.MessageID)
+	_, unrelated := createProject(t, d)
+	quotes, err = d.QuotedChannelOutbound(unrelated.ID, b.ID, []string{"p1"}, 10)
+	check(t, err)
+	equal(t, len(quotes), 0)
+	quotes, err = d.QuotedChannelOutbound(b.ThreadID, b.ID, []string{"request"}, 10)
+	check(t, err)
+	equal(t, len(quotes), 0)
 	in.IdempotencyKey = "request"
 	_, err = d.CreateChannelOutbound(in, nil)
 	equal(t, err, model.ErrChannelConflict)
@@ -134,16 +148,19 @@ func TestChannelOutboundWatermark(t *testing.T) {
 	before := assistant("streaming")
 	record("future", "")
 	query := func(after string, limit int) string {
-		rows, err := d.ListUnseenChannelOutbound(b.ThreadID, before, after, limit)
+		window, err := d.ListUnseenChannelOutbound(b.ThreadID, before, after, limit)
 		check(t, err)
 		var s []string
-		for _, m := range rows {
+		for _, m := range window.Rows {
 			s = append(s, m.Content)
 		}
 		return strings.Join(s, ",")
 	}
 	equal(t, query("", 10), "second,first,old")
-	equal(t, query("", 1), "second,first")
+	equal(t, query("", 1), "second")
+	window, err := d.ListUnseenChannelOutbound(b.ThreadID, before, "", 1)
+	check(t, err)
+	equal(t, window.Total, 3)
 	seq, err := d.GetThreadMessageSequence(b.ThreadID, id)
 	check(t, err)
 	check(t, d.UpdateMessage(interrupted, model.MessagePatch{OutboundSeenSeq: seq}))

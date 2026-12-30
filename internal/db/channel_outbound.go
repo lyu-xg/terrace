@@ -2,6 +2,7 @@ package db
 
 import (
 	"database/sql"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"strings"
@@ -390,23 +391,60 @@ func (d *Database) CreateChannelOutbound(in model.ChannelOutboundInput, ready mo
 	})
 }
 
-// Return the newest limit+1 rows, newest first. Only the successful turn
-// that received a record consumes it. A steer can move a live row without
-// changing its rowid, so a session reset cuts by displayed transcript order.
-// A tool send can differ from the final assistant text. Keep it in context
-// even when its source turn completed successfully.
-func (d *Database) ListUnseenChannelOutbound(threadID, beforeMsgID, historyAfterID string, limit int) ([]model.Message, error) {
-	d.mu.Lock()
-	defer d.mu.Unlock()
-	return collect(d.conn, scanMessage, `SELECT `+projectMessageColumns(false)+` FROM messages m
- WHERE m.thread_id=?1 AND m.role='channel_outbound' AND m.status='done'
- AND m.rowid>(SELECT outbound_seen_seq FROM threads WHERE id=?1)
- AND m.rowid<(SELECT rowid FROM messages WHERE thread_id=?1 AND id=?2)
- AND NOT EXISTS(SELECT 1 FROM messages cut WHERE cut.thread_id=?1 AND cut.id=?3
+// Use the same eligibility rules for the inventory and the turn snapshot.
+// A steer can move a live row without changing its rowid, so session resets
+// cut by transcript order. Keep tool sends and internal notes even when
+// their source assistant turn completed successfully.
+const unseenOutbound = ` WHERE m.thread_id=t.id AND m.role='channel_outbound' AND m.status='done'
+ AND m.rowid>t.outbound_seen_seq
+ AND NOT EXISTS(SELECT 1 FROM messages cut WHERE cut.thread_id=t.id AND cut.id=t.history_after
  AND (m.created_at,m.rowid)<=(cut.created_at,cut.rowid))
  AND NOT EXISTS(SELECT 1 FROM messages s WHERE s.id=json_extract(nullif(m.channel_origin_json,''),'$.outbound.source_message_id')
  AND s.thread_id=m.thread_id AND s.role='assistant' AND s.status='done'
  AND coalesce(json_extract(m.channel_origin_json,'$.outbound.via_tool'),0)=0
- AND coalesce(json_extract(m.channel_origin_json,'$.outbound.thread_context'),'')='')
- ORDER BY m.rowid DESC LIMIT ?4`, threadID, beforeMsgID, historyAfterID, limit+1)
+ AND coalesce(json_extract(m.channel_origin_json,'$.outbound.thread_context'),'')='')`
+
+func (d *Database) ListUnseenChannelOutbound(threadID, beforeMsgID, historyAfterID string, limit int) (model.ChannelOutboundWindow, error) {
+	const scope = `WITH t AS (SELECT id,outbound_seen_seq,?3 AS history_after FROM threads WHERE id=?1) `
+	const before = unseenOutbound + ` AND m.rowid<(SELECT rowid FROM messages WHERE thread_id=?1 AND id=?2)`
+	return transaction(d.roConn, func(tx *sql.Tx) (model.ChannelOutboundWindow, error) {
+		var w model.ChannelOutboundWindow
+		err := tx.QueryRow(scope+`SELECT outbound_seen_seq,(SELECT count(*) FROM messages m`+before+`) FROM t`,
+			threadID, beforeMsgID, historyAfterID).Scan(&w.SeenSeq, &w.Total)
+		if err != nil || w.Total == 0 {
+			return w, err
+		}
+		w.Rows, err = collect(tx, scanMessage, scope+`SELECT `+projectMessageColumns(false)+` FROM messages
+ WHERE rowid IN (SELECT m.rowid FROM t, messages m`+before+` ORDER BY m.rowid DESC LIMIT ?4) ORDER BY rowid DESC`,
+			threadID, beforeMsgID, historyAfterID, limit)
+		return w, err
+	})
+}
+
+// Resolve aliases only in the receiving thread's active binding. A quote
+// can refer to another topic in that conversation. For outbox replies use
+// the actual delivery text, which can differ from the assistant transcript.
+func (d *Database) QuotedChannelOutbound(threadID, bindingID string, ids []string, limit int) ([]model.Message, error) {
+	raw, err := json.Marshal(ids)
+	if err != nil {
+		return nil, err
+	}
+	return collect(d.roConn, func(s scanner) (model.Message, error) {
+		var m model.Message
+		var origin string
+		err := s.Scan(&m.ID, &m.AuthorLabel, &m.Content, &origin)
+		if err == nil {
+			err = readChannelOrigin(origin, &m.ChannelOrigin)
+		}
+		return m, err
+	}, `SELECT m.id,m.author_label,coalesce(o.content,m.content),m.channel_origin_json
+ FROM json_each(?1) j
+ JOIN channel_outbound_keys k ON k.binding_id=?2 AND k.key_kind='platform_message_id' AND k.key_value=j.value
+ JOIN messages m ON m.id=k.message_id AND m.thread_id=k.thread_id
+ LEFT JOIN channel_outbox o ON o.binding_id=k.binding_id AND o.message_id=k.message_id
+ AND EXISTS(SELECT 1 FROM json_each(CASE WHEN json_valid(o.platform_message_id) THEN o.platform_message_id ELSE '[]' END)
+ WHERE value=k.key_value)
+ WHERE EXISTS(SELECT 1 FROM channel_threads WHERE binding_id=?2 AND thread_id=?3)
+ AND m.role IN ('channel_outbound','assistant')
+ GROUP BY m.id ORDER BY min(j.key) LIMIT ?4`, string(raw), bindingID, threadID, limit)
 }

@@ -207,8 +207,9 @@ func serveWithOverrides(ctx context.Context, args []string, overrides *serveOver
 	operatorPath := flags.String("operator-uds", "", "Named systemd operator Unix socket (Linux)")
 	channelSocket := flags.String("channel-uds", "", "adapter Unix-domain socket")
 	channelAddress := flags.String("channel-listen", "", "adapter loopback TCP address")
-	var adapters []string
+	var adapters, recorders []string
 	flags.Func("channel-adapter", "adapter ID=token_file (repeatable)", func(spec string) error { adapters = append(adapters, spec); return nil })
+	flags.Func("channel-recorder", "record_only adapter ID=token_file (repeatable)", func(spec string) error { recorders = append(recorders, spec); return nil })
 	dataDir := flags.String("data-dir", cfg.DataDir, "Terrace data directory")
 	staticDir := flags.String("static-dir", "", "serve live static assets from disk instead of embedded assets")
 	fileScope := flags.String("file-scope", cfg.FileScope, "file access scope: host, home, or workspace")
@@ -232,10 +233,15 @@ func serveWithOverrides(ctx context.Context, args []string, overrides *serveOver
 	if flags.NArg() != 0 {
 		return fmt.Errorf("unexpected argument %q", flags.Arg(0))
 	}
-	if (*channelSocket != "" || *channelAddress != "") && len(adapters) == 0 {
-		return errors.New("channel listeners require --channel-adapter")
+	if (*channelSocket != "" || *channelAddress != "") && len(adapters)+len(recorders) == 0 {
+		return errors.New("channel listeners require --channel-adapter or --channel-recorder")
 	}
-	tokens, err := readAdapterTokens(adapters)
+	seenTokens := map[string]bool{}
+	tokens, err := readAdapterTokens(adapters, "channel-adapter", seenTokens)
+	if err != nil {
+		return err
+	}
+	recorderTokens, err := readAdapterTokens(recorders, "channel-recorder", seenTokens)
 	if err != nil {
 		return err
 	}
@@ -462,7 +468,7 @@ func serveWithOverrides(ctx context.Context, args []string, overrides *serveOver
 	if bridges != nil {
 		bridges.Start(serveErr)
 	}
-	channelServer := &http.Server{Handler: handler.ChannelHandler(tokens), ReadHeaderTimeout: 10 * time.Second, IdleTimeout: 90 * time.Second, MaxHeaderBytes: 64 << 10}
+	channelServer := &http.Server{Handler: handler.ChannelHandlerWithRecorders(tokens, recorderTokens), ReadHeaderTimeout: 10 * time.Second, IdleTimeout: 90 * time.Second, MaxHeaderBytes: 64 << 10}
 	var operatorServer *http.Server
 	if operator != nil {
 		operatorServer = &http.Server{Handler: handler.OperatorHandler(), ReadHeaderTimeout: 10 * time.Second, IdleTimeout: 90 * time.Second, MaxHeaderBytes: 64 << 10}

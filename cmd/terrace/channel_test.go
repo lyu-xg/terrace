@@ -3,6 +3,7 @@ package main
 import (
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 )
 
@@ -12,17 +13,23 @@ func TestChannelListenerConfiguration(t *testing.T) {
 	if err := os.WriteFile(token, []byte("test-secret\n"), 0600); err != nil {
 		t.Fatal(err)
 	}
-	tokens, err := readAdapterTokens([]string{"mock=" + token})
+	tokens, err := readAdapterTokens([]string{"mock=" + token}, "channel-adapter", map[string]bool{})
 	if err != nil || tokens["mock"] != "test-secret" {
 		t.Fatal("private token file was rejected", err)
 	}
-	if _, err := readAdapterTokens([]string{"a=" + token, "b=" + token}); err == nil {
+	if _, err := readAdapterTokens([]string{"a=" + token, "b=" + token}, "channel-adapter", map[string]bool{}); err == nil {
 		t.Fatal("accepted ambiguous token")
+	}
+	for _, flag := range []string{"--channel-adapter", "--channel-recorder"} {
+		err := serve([]string{flag, "a=" + token, "--channel-recorder", "b=" + token, "--channel-listen", "invalid"})
+		if err == nil || !strings.Contains(err.Error(), "distinct token") {
+			t.Fatalf("ambiguous recorder credential: %v", err)
+		}
 	}
 	if err := os.Chmod(token, 0644); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := readAdapterTokens([]string{"mock=" + token}); err == nil {
+	if _, err := readAdapterTokens([]string{"mock=" + token}, "channel-adapter", map[string]bool{}); err == nil {
 		t.Fatal("accepted a public token file")
 	}
 	if listeners, cleanup, err := openChannelListeners("", "0.0.0.0:0"); err == nil {

@@ -134,7 +134,7 @@ func TestReadOnlyWorkerTurnAndMCP(t *testing.T) {
 	if !run.request.ReadOnly || run.request.UnrestrictedMode || !strings.HasPrefix(run.request.SystemContext, "# Read-only worker") {
 		t.Fatal("missing read-only contract")
 	}
-	for _, tool := range []string{"project_memory_write", "update_board", "project_library_promote_file", "project_library_promote_artifact", "request_approval", "channel_send", "report_to_coordinator"} {
+	for _, tool := range []string{"project_memory_write", "project_memory_patch", "update_board", "project_library_promote_file", "project_library_promote_artifact", "request_approval", "channel_send", "report_to_coordinator"} {
 		if _, err := o.DispatchMCPTool(t.Context(), id, tool, map[string]any{"kind": "authorization"}); err == nil || !strings.Contains(err.Error(), "read-only") {
 			t.Fatalf("%s: %v", tool, err)
 		}

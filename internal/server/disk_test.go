@@ -2,6 +2,7 @@ package server
 
 import (
 	"context"
+	"database/sql"
 	"encoding/json"
 	"os"
 	"os/exec"
@@ -50,6 +51,36 @@ func TestDiskAuth(t *testing.T) {
 	}
 }
 
+func TestDiskResolvedIdleSettings(t *testing.T) {
+	t.Setenv("TERRACE_OWNER_SUBJECT", "")
+	auth := map[string]string{"X-SSO-User": "Fixture", "X-SSO-Sub": "sso:fixture", "Origin": "https://test.example"}
+	for _, test := range []struct {
+		field string
+		want  int
+	}{
+		{"", 24},
+		{`,"resolved_idle_hours":0`, 24},
+		{`,"resolved_idle_hours":1`, 1},
+		{`,"resolved_idle_hours":8760`, 8760},
+	} {
+		policy := `{"idle_days":7,"retention_days":30,"warning_percent":10` + test.field + "}"
+		f := setup(t, func(c *config.Config) {
+			c.RequireSSO = true
+			c.TrustedProxies = []string{"127.0.0.1/32"}
+			c.ExpectedOrigin = "https://test.example"
+			must(t, os.WriteFile(filepath.Join(c.DataDir, "janitor.json"), []byte(policy), 0600))
+		}, "")
+		eq(t, f.s.disk.policy.Idle, 7)
+		eq(t, f.s.disk.policy.ResolvedIdleHours, test.want)
+		f.raw("POST", "/api/disk", strings.NewReader(`{"mode":"settings","policy":`+policy+"}"), auth, 200)
+		body, err := os.ReadFile(filepath.Join(f.cfg.DataDir, "janitor.json"))
+		must(t, err)
+		var saved diskPolicy
+		must(t, json.Unmarshal(body, &saved))
+		eq(t, saved.ResolvedIdleHours, test.want)
+	}
+}
+
 func TestDiskLifecycle(t *testing.T) {
 	setFixtureGitIdentity(t)
 	f := setup(t, nil, "")
@@ -64,7 +95,7 @@ func TestDiskLifecycle(t *testing.T) {
 	root := filepath.Join(f.cfg.DataDir, "archive")
 	policy := f.s.disk.policy
 	// Use a future cutoff without waiting for the idle interval.
-	policy.Idle = -1
+	policy.ResolvedIdleHours = -1
 	snap, preview := f.s.scanDisk(t.Context(), policy, false)
 	if preview.Eligible != 1 {
 		t.Fatalf("%+v %+v", preview, snap.Rows)
@@ -98,11 +129,26 @@ func TestDiskLifecycle(t *testing.T) {
 	now := time.Now()
 	old := now.AddDate(0, 0, -31)
 	must(t, os.Chtimes(entry.Archive, old, old))
+	bundle := filepath.Join(root, p.ID, "thr_fixture.bundle")
+	must(t, os.WriteFile(bundle, nil, 0600))
+	must(t, os.Chtimes(bundle, old, old))
+	must(t, os.Symlink(bundle, filepath.Join(root, p.ID, "thr_link.bundle")))
 	other := filepath.Join(root, p.ID, "thr_fresh.tar.zst")
 	must(t, os.WriteFile(other, nil, 0600))
 	must(t, os.Symlink(other, filepath.Join(root, p.ID, "thr_link.tar.zst")))
-	if n, failed := expireArchives(t.Context(), root, now.AddDate(0, 0, -30)); n != 1 || failed {
+	if n, failed := expireArchives(t.Context(), root, now.AddDate(0, 0, -30)); n != 2 || failed {
 		t.Fatal(n, failed)
+	}
+	if _, err = os.Stat(bundle); !os.IsNotExist(err) {
+		t.Fatal(err)
+	}
+	if _, err = os.Lstat(filepath.Join(root, p.ID, "thr_link.bundle")); err != nil {
+		t.Fatal(err)
+	}
+	b, err = os.ReadFile(filepath.Join(root, "manifest.jsonl"))
+	must(t, err)
+	if !strings.Contains(string(b), bundle) || strings.Count(string(b), `"reason":"expired"`) != 2 {
+		t.Fatal("archive expiry missing from manifest")
 	}
 	if _, err = os.Stat(entry.Archive); !os.IsNotExist(err) {
 		t.Fatal(err)
@@ -288,5 +334,134 @@ func TestDiskTempSafety(t *testing.T) {
 	must(t, json.Unmarshal([]byte(lines[len(lines)-1]), &record))
 	if record.Reason != "tmp_sweep" || record.Temp == nil || record.Temp.RemovedBytes != 8 {
 		t.Fatal(record)
+	}
+}
+
+func TestDiskResolvedGraceAndLocalBundle(t *testing.T) {
+	setFixtureGitIdentity(t)
+	f := setup(t, nil, "")
+	repo := t.TempDir()
+	must(t, f.wm.InitGitRepo(repo))
+	must(t, os.WriteFile(filepath.Join(repo, ".git/info/exclude"), []byte(".env\nout.log\n"), 0600))
+	must(t, os.WriteFile(filepath.Join(repo, ".env"), []byte("fixture"), 0600))
+	p, _, err := f.store.CreateProject(model.Project{Name: "Local", WorkspacePath: repo, WorktreeCopyPaths: []string{".env"}})
+	must(t, err)
+	root := filepath.Join(f.cfg.WorktreesDir, p.ID)
+	conn, err := sql.Open("sqlite", f.cfg.DBPath)
+	must(t, err)
+	defer conn.Close()
+	create := func(id, status string, age time.Duration) string {
+		dir, branch, base, err := f.wm.CreateWorktree(repo, root, id, id)
+		must(t, err)
+		must(t, f.wm.PrepareWorktree(repo, dir, branch, p.WorktreeCopyPaths, ""))
+		reviewCommit(t, dir, "worker.txt", id)
+		must(t, os.WriteFile(filepath.Join(dir, "out.log"), []byte("output"), 0600))
+		_, err = f.store.CreateThread(model.Thread{ID: id, ProjectID: p.ID, Workdir: dir, WorkspaceMode: "worktree", Status: status, BranchName: branch, BaseBranch: base})
+		must(t, err)
+		_, err = conn.Exec("UPDATE threads SET updated_at=? WHERE id=?", time.Now().Add(-age).UTC().Format(time.RFC3339Nano), id)
+		must(t, err)
+		return dir
+	}
+	dir := create("thr_resolved", "resolved", 25*time.Hour)
+	branch := f.wm.GetCurrentBranch(dir)
+	tip := gitReviewTest(t, dir, "rev-parse", "HEAD")
+	create("thr_recent", "resolved", 23*time.Hour)
+	create("thr_done", "done", 25*time.Hour)
+	create("thr_old", "done", 73*time.Hour)
+	policy := defaultDiskPolicy
+	policy.TempEnabled = false
+	archive := filepath.Join(f.cfg.DataDir, "archive")
+	preview, dry := f.s.scanDisk(t.Context(), policy, false)
+	if dry.Eligible != 1 || dry.Reasons["recent"] != 2 || dry.Reasons["local"] != 1 || dry.Failed {
+		t.Fatalf("%+v %+v", dry, preview.Rows)
+	}
+	if _, err := os.Lstat(archive); !os.IsNotExist(err) {
+		t.Fatal(err)
+	}
+	policy.ResolvedIdleHours = 48
+	_, dry = f.s.scanDisk(t.Context(), policy, false)
+	if dry.Eligible != 0 || dry.Reasons["recent"] != 3 || dry.Reasons["local"] != 1 {
+		t.Fatal(dry)
+	}
+	policy.ResolvedIdleHours = 24
+	_, run := f.s.scanDisk(t.Context(), policy, true)
+	if run.Removed != 1 || run.Failed || run.Reasons["local"] != 1 || run.Reasons["recent"] != 2 {
+		t.Fatal(run)
+	}
+	if _, err := os.Lstat(dir); !os.IsNotExist(err) {
+		t.Fatal(err)
+	}
+	bundle := filepath.Join(archive, p.ID, "thr_resolved.bundle")
+	gitReviewTest(t, repo, "bundle", "verify", bundle)
+	eq(t, gitReviewTest(t, repo, "rev-parse", "refs/heads/"+branch), tip)
+	if _, err := os.Stat(filepath.Join(archive, p.ID, "thr_resolved.tar.zst")); err != nil {
+		t.Fatal(err)
+	}
+	data, err := os.ReadFile(filepath.Join(archive, "manifest.jsonl"))
+	must(t, err)
+	if strings.Count(string(data), bundle) != 2 {
+		t.Fatal("bundle missing from prepared or removed entry")
+	}
+	for _, id := range []string{"thr_done", "thr_old", "thr_recent"} {
+		if _, err := os.Stat(filepath.Join(root, id)); err != nil {
+			t.Fatal(err)
+		}
+	}
+}
+
+func TestDiskReconcileMissingCheckouts(t *testing.T) {
+	setFixtureGitIdentity(t)
+	f := setup(t, nil, "")
+	repo := t.TempDir()
+	must(t, f.wm.InitGitRepo(repo))
+	p, _, err := f.store.CreateProject(model.Project{Name: "Missing", WorkspacePath: repo})
+	must(t, err)
+	root := filepath.Join(f.cfg.WorktreesDir, p.ID)
+	create := func(id, status string) *model.Thread {
+		dir, branch, base, err := f.wm.CreateWorktree(repo, root, id, id)
+		must(t, err)
+		thread, err := f.store.CreateThread(model.Thread{ID: id, ProjectID: p.ID, Workdir: dir, WorkspaceMode: "worktree", Status: status, BranchName: branch, BaseBranch: base})
+		must(t, err)
+		return thread
+	}
+	gone := create("thr_gone", "resolved")
+	registered := create("thr_registered", "resolved")
+	done := create("thr_done", "done")
+	gitReviewTest(t, repo, "worktree", "remove", gone.GitDir())
+	gitReviewTest(t, repo, "worktree", "remove", done.GitDir())
+	must(t, os.Rename(registered.GitDir(), filepath.Join(t.TempDir(), "moved")))
+	check := func(thread *model.Thread, cleaned bool) {
+		t.Helper()
+		got, err := f.store.GetThread(thread.ID)
+		must(t, err)
+		eq(t, got.WorktreeCleaned, cleaned)
+		eq(t, got.UpdatedAt, thread.UpdatedAt)
+	}
+	policy := defaultDiskPolicy
+	policy.TempEnabled = false
+	f.s.scanDisk(t.Context(), policy, false)
+	check(gone, false)
+	ctx, cancel := context.WithCancel(t.Context())
+	cancel()
+	f.s.scanDisk(ctx, policy, true)
+	check(gone, false)
+	_, run := f.s.scanDisk(t.Context(), policy, true)
+	if run.Failed || run.Reconciled != 1 || run.Removed != 0 {
+		t.Fatal(run)
+	}
+	check(gone, true)
+	check(registered, false)
+	check(done, false)
+	at := run.At
+	_, run = f.s.scanDisk(t.Context(), policy, true)
+	eq(t, run.Reconciled, 0)
+	data, err := os.ReadFile(filepath.Join(f.cfg.DataDir, "archive", "manifest.jsonl"))
+	must(t, err)
+	// The retry must not append a second record.
+	var entry manifestRow
+	must(t, json.Unmarshal(data, &entry))
+	if entry.Reason != "reconciled" || entry.Project != p.ID || entry.Thread != gone.ID || entry.Status != "resolved" ||
+		entry.Path != gone.GitDir() || !entry.At.Equal(at) || entry.Archive != "" || entry.Bundle != "" || entry.Title != "" {
+		t.Fatal(entry)
 	}
 }

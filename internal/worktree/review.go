@@ -453,7 +453,7 @@ func (m *Manager) FinishLand(repo, dir, branch, base string, reviewed BranchStat
 	return err
 }
 
-func (m *Manager) CleanupLanded(repo, root, dir, branch, base, landedHead string) error {
+func (m *Manager) CleanupLanded(repo, root, dir, branch, base, landedHead string, copyPaths ...string) error {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	root, err := canonicalPath(root)
@@ -500,7 +500,7 @@ func (m *Manager) CleanupLanded(repo, root, dir, branch, base, landedHead string
 		if dirty {
 			return ErrWorkerDirty
 		}
-		ignored, err := m.HasIgnoredFiles(path)
+		ignored, err := m.HasRetainedIgnoredFiles(repo, path, copyPaths)
 		if err != nil {
 			return err
 		}
@@ -525,11 +525,6 @@ func (m *Manager) CleanupLanded(repo, root, dir, branch, base, landedHead string
 	updates := fmt.Sprintf("verify %s %s\ndelete %s %s\n", branchRef(base), baseSHA, branchRef(branch), head)
 	_, err = gitWithInput(repo, strings.NewReader(updates), "-c", "core.hooksPath=/dev/null", "update-ref", "--stdin")
 	return err
-}
-
-func (m *Manager) HasIgnoredFiles(dir string) (bool, error) {
-	ignored, err := git(dir, "ls-files", "-z", "--others", "--ignored", "--exclude-standard", "--directory")
-	return ignored != "", err
 }
 
 func (m *Manager) BranchCommitsAhead(repo, branch, base string) (bool, error) {

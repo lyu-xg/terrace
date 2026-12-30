@@ -8,6 +8,8 @@ import (
 	"strings"
 	"syscall"
 	"time"
+
+	"github.com/lyu-xg/terrace/internal/model"
 )
 
 type tempSweep struct {
@@ -146,7 +148,11 @@ func sweepTemp(ctx context.Context, dir string, system bool, cutoff time.Time, r
 
 // A project, repository, or another worker may point into a candidate tree.
 // Protect these paths even when no agent currently has a file open.
-func (s *Server) protectWorkspaces(active activePaths) bool {
+func (s *Server) protectWorkspaces(active activePaths, findMissing bool) ([]model.Thread, bool) {
+	if active == nil {
+		return nil, false
+	}
+	var missing []model.Thread
 	protect := func(path string) {
 		active.add(path)
 		if resolved, err := filepath.EvalSymlinks(path); err == nil {
@@ -157,35 +163,39 @@ func (s *Server) protectWorkspaces(active activePaths) bool {
 	protect(s.cfg.WorktreesDir)
 	projects, err := s.store.ListProjects()
 	if err != nil {
-		return false
+		return nil, false
 	}
 	for _, p := range projects {
 		protect(p.WorkspacePath)
 		repos, err := s.store.ListProjectRepos(p.ID)
 		if err != nil {
-			return false
+			return nil, false
 		}
 		for _, repo := range repos {
 			protect(repo.Path)
 		}
 		threads, err := s.store.ListThreads(p.ID)
 		if err != nil {
-			return false
+			return nil, false
 		}
 		for _, t := range threads {
 			if t.WorkspaceMode != "worktree" || t.GitDir() != filepath.Join(s.cfg.WorktreesDir, p.ID, t.ID) {
 				protect(t.GitDir())
 				protect(t.Workdir)
+			} else if findMissing && t.Status == "resolved" && !t.WorktreeCleaned {
+				if _, err := os.Lstat(t.GitDir()); os.IsNotExist(err) {
+					missing = append(missing, t)
+				}
 			}
 		}
 	}
-	return true
+	return missing, true
 }
 
 func (s *Server) scanTemp(ctx context.Context, p diskPolicy, archive string, real bool, active activePaths, run *diskRun) {
 	if real {
 		active = processPaths(ctx)
-		if active == nil || !s.protectWorkspaces(active) || appendManifest(archive, manifestRow{At: run.At, diskRow: diskRow{Reason: "tmp_prepared"}}) != nil {
+		if _, ok := s.protectWorkspaces(active, false); !ok || appendManifest(archive, manifestRow{At: run.At, diskRow: diskRow{Reason: "tmp_prepared"}}) != nil {
 			run.Failed = true
 			return
 		}

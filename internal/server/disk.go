@@ -20,22 +20,32 @@ import (
 )
 
 type diskPolicy struct {
-	Enabled        bool `json:"enabled"`
-	TempEnabled    bool `json:"tmp_enabled"`
-	SystemTemp     bool `json:"system_tmp"`
-	TempHours      int  `json:"tmp_hours"`
-	Idle           int  `json:"idle_days"`
-	Retention      int  `json:"retention_days"`
-	Warning        int  `json:"warning_percent"`
-	CompactEnabled bool `json:"compact_enabled"`
-	CompactDays    int  `json:"compact_after_days"`
-	RotateEnabled  bool `json:"backup_rotate_enabled"`
-	KeepPre        int  `json:"backup_keep_pre_upgrade"`
-	KeepDaily      int  `json:"backup_keep_daily"`
-	KeepWeekly     int  `json:"backup_keep_weekly"`
+	Enabled           bool `json:"enabled"`
+	TempEnabled       bool `json:"tmp_enabled"`
+	SystemTemp        bool `json:"system_tmp"`
+	TempHours         int  `json:"tmp_hours"`
+	ResolvedIdleHours int  `json:"resolved_idle_hours"`
+	Idle              int  `json:"idle_days"`
+	Retention         int  `json:"retention_days"`
+	Warning           int  `json:"warning_percent"`
+	CompactEnabled    bool `json:"compact_enabled"`
+	CompactDays       int  `json:"compact_after_days"`
+	RotateEnabled     bool `json:"backup_rotate_enabled"`
+	KeepPre           int  `json:"backup_keep_pre_upgrade"`
+	KeepDaily         int  `json:"backup_keep_daily"`
+	KeepWeekly        int  `json:"backup_keep_weekly"`
+}
+
+func (p *diskPolicy) defaultResolvedHours() {
+	if p.ResolvedIdleHours == 0 {
+		p.ResolvedIdleHours = defaultDiskPolicy.ResolvedIdleHours
+	}
 }
 
 func (p diskPolicy) valid() bool {
+	if p.ResolvedIdleHours < 1 || p.ResolvedIdleHours > 8760 {
+		return false
+	}
 	if p.CompactDays < 1 || p.CompactDays > 3650 || p.KeepPre < 0 || p.KeepPre > 3650 ||
 		p.KeepDaily < 0 || p.KeepDaily > 3650 || p.KeepWeekly < 0 || p.KeepWeekly > 3650 {
 		return false
@@ -43,7 +53,7 @@ func (p diskPolicy) valid() bool {
 	return p.TempHours >= 1 && p.TempHours <= 8760 && p.Idle >= 1 && p.Idle <= 3650 && p.Retention >= 1 && p.Retention <= 3650 && p.Warning >= 1 && p.Warning <= 99
 }
 
-var defaultDiskPolicy = diskPolicy{Idle: 3, Retention: 30, Warning: 10, TempEnabled: true, TempHours: 24,
+var defaultDiskPolicy = diskPolicy{Idle: 3, ResolvedIdleHours: 24, Retention: 30, Warning: 10, TempEnabled: true, TempHours: 24,
 	CompactDays: 7, KeepPre: 3, KeepDaily: 7, KeepWeekly: 4}
 
 type diskRow struct {
@@ -66,16 +76,17 @@ type diskSnapshot struct {
 }
 
 type diskRun struct {
-	Temp     tempSweep      `json:"tmp"`
-	Skipped  int            `json:"skipped"`
-	Orphans  int            `json:"orphans"`
-	Reasons  map[string]int `json:"skipped_reasons"`
-	At       time.Time      `json:"at"`
-	Mode     string         `json:"mode"`
-	Removed  int            `json:"removed"`
-	Eligible int            `json:"eligible"`
-	Expired  int            `json:"expired"`
-	Failed   bool           `json:"failed"`
+	Temp       tempSweep      `json:"tmp"`
+	Skipped    int            `json:"skipped"`
+	Orphans    int            `json:"orphans"`
+	Reasons    map[string]int `json:"skipped_reasons"`
+	At         time.Time      `json:"at"`
+	Mode       string         `json:"mode"`
+	Removed    int            `json:"removed"`
+	Eligible   int            `json:"eligible"`
+	Reconciled int            `json:"reconciled"`
+	Expired    int            `json:"expired"`
+	Failed     bool           `json:"failed"`
 }
 
 type diskState struct {
@@ -97,8 +108,11 @@ func (s *Server) diskRoutes(mux *http.ServeMux) {
 	d.requests = make(chan string, 1)
 	d.policy = defaultDiskPolicy
 	saved := defaultDiskPolicy
-	if b, e := os.ReadFile(filepath.Join(s.cfg.DataDir, "janitor.json")); e == nil && json.Unmarshal(b, &saved) == nil && saved.valid() {
-		d.policy = saved
+	if b, e := os.ReadFile(filepath.Join(s.cfg.DataDir, "janitor.json")); e == nil && json.Unmarshal(b, &saved) == nil {
+		saved.defaultResolvedHours()
+		if saved.valid() {
+			d.policy = saved
+		}
 	}
 	var last diskRun
 	if b, e := os.ReadFile(filepath.Join(s.cfg.DataDir, "janitor-last.json")); e == nil && json.Unmarshal(b, &last) == nil {
@@ -173,8 +187,9 @@ func (s *Server) diskAction(w http.ResponseWriter, r *http.Request) (any, error)
 	}
 	switch req.Mode {
 	case "settings":
+		req.Policy.defaultResolvedHours()
 		if !req.Policy.valid() {
-			return nil, badRequest("Expected 1–3650 days, 0–3650 backups per tier, 1–8760 temporary file hours and a warning threshold of 1–99")
+			return nil, badRequest("Expected 1–3650 days, 0–3650 backups per tier, 1–8760 hours for resolved workers and temporary files and a warning threshold of 1–99")
 		}
 		if err := saveDiskJSON(s.cfg.DataDir, "janitor.json", req.Policy); err != nil {
 			return nil, err
@@ -369,6 +384,7 @@ type manifestRow struct {
 	At      time.Time `json:"at"`
 	Path    string    `json:"path"`
 	Archive string    `json:"archive"`
+	Bundle  string    `json:"bundle,omitempty"`
 }
 
 func appendManifest(root string, row any) error {
@@ -408,11 +424,37 @@ func (s *Server) scanDisk(ctx context.Context, p diskPolicy, real bool) (*diskSn
 	// Walk the measured directories, including those whose thread or project
 	// was deleted. A failed database read must never imply an orphan.
 	active := processPaths(ctx)
-	if active == nil || !s.protectWorkspaces(active) {
+	missing, ok := s.protectWorkspaces(active, real)
+	if !ok {
 		snap.Partial, run.Failed = true, true
 		return snap, run
 	}
+	for _, t := range missing {
+		if ctx.Err() != nil {
+			run.Failed = true
+			return snap, run
+		}
+		// busy resolves symlinks and treats every absent path as busy.
+		if active[t.GitDir()] {
+			continue
+		}
+		updated, err := s.orch.JanitorMissing(ctx, t)
+		if err != nil {
+			run.Failed = true
+		} else if updated {
+			run.Reconciled++
+			entry := manifestRow{
+				diskRow: diskRow{Project: t.ProjectID, Thread: t.ID, Status: t.Status, Reason: "reconciled"},
+				At:      snap.At, Path: t.GitDir(),
+			}
+			if appendManifest(root, entry) != nil {
+				run.Failed = true
+				return snap, run
+			}
+		}
+	}
 	cutoff := snap.At.AddDate(0, 0, -p.Idle)
+	resolvedCutoff := snap.At.Add(-time.Duration(p.ResolvedIdleHours) * time.Hour)
 	for path, size := range checkouts {
 		if ctx.Err() != nil {
 			run.Failed = true
@@ -431,7 +473,13 @@ func (s *Server) scanDisk(ctx context.Context, p diskPolicy, real bool) (*diskSn
 		} else if t != nil && t.ProjectID == project {
 			entry.Status, entry.Title = t.Status, t.Title
 		}
-		plan := model.JanitorPlan{DryRun: !real, Archive: entry.Archive, BeforeRemove: func() error {
+		bundle := filepath.Join(dir, id+".bundle")
+		recordBundle := func() {
+			if info, err := os.Lstat(bundle); err == nil && info.Mode().IsRegular() {
+				entry.Bundle = bundle
+			}
+		}
+		plan := model.JanitorPlan{DryRun: !real, Archive: entry.Archive, Bundle: bundle, BeforeRemove: func() error {
 			if processPaths(ctx).busy(path) || ctx.Err() != nil {
 				return errors.New("checkout in use")
 			}
@@ -442,6 +490,7 @@ func (s *Server) scanDisk(ctx context.Context, p diskPolicy, real bool) (*diskSn
 					return errors.New("orphan changed")
 				}
 			}
+			recordBundle()
 			entry.Reason = "prepared"
 			entry.Title = ""
 			return appendManifest(root, entry)
@@ -462,7 +511,7 @@ func (s *Server) scanDisk(ctx context.Context, p diskPolicy, real bool) (*diskSn
 		case t == nil:
 			entry.Reason = s.orch.JanitorOrphan(ctx, project, id, plan)
 		default:
-			entry.Reason = s.orch.Janitor(ctx, *t, cutoff, plan)
+			entry.Reason = s.orch.Janitor(ctx, *t, cutoff, resolvedCutoff, plan)
 		}
 		switch entry.Reason {
 		case "removed", "record", "prune":
@@ -480,6 +529,7 @@ func (s *Server) scanDisk(ctx context.Context, p diskPolicy, real bool) (*diskSn
 		}
 		if real {
 			entry.Title = ""
+			recordBundle()
 			if _, err := os.Lstat(entry.Archive); err != nil {
 				entry.Archive = ""
 			}
@@ -519,6 +569,9 @@ func expireArchives(ctx context.Context, root string, cutoff time.Time) (int, bo
 				return count, true
 			}
 			id, ok := strings.CutSuffix(entry.Name(), ".tar.zst")
+			if !ok {
+				id, ok = strings.CutSuffix(entry.Name(), ".bundle")
+			}
 			if !ok || !strings.HasPrefix(id, "thr_") || !archiveID.MatchString(id) || !entry.Type().IsRegular() {
 				continue
 			}

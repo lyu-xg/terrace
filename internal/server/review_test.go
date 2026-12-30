@@ -175,6 +175,32 @@ func TestReviewCheckBindingAndLandingRefusals(t *testing.T) {
 	eq(t, f.branchReview(path).CleanupBlocker, "cleanup_files")
 	f.branchRequest(path+"/land/cleanup", response{}, 409)
 	must(t, os.Remove(ignored))
+	must(t, os.WriteFile(filepath.Join(repo, ".git/info/exclude"), []byte("*\n"), 0600))
+	for _, name := range []string{"__pycache__", ".pytest_cache", ".venv", "node_modules"} {
+		must(t, os.Mkdir(filepath.Join(worker.Workdir, name), 0700))
+		must(t, os.WriteFile(filepath.Join(worker.Workdir, name, "cache"), nil, 0444))
+	}
+	for _, name := range []string{"cache.pyc", ".DS_Store"} {
+		must(t, os.WriteFile(filepath.Join(worker.Workdir, name), nil, 0600))
+	}
+	for _, name := range []string{"output.log", ".env", ".venv/.git", "node_modules/.env.private"} {
+		file := filepath.Join(worker.Workdir, name)
+		must(t, os.WriteFile(file, []byte("fixture"), 0600))
+		eq(t, f.branchReview(path).CleanupBlocker, "cleanup_files")
+		f.branchRequest(path+"/land/cleanup", response{}, 409)
+		must(t, os.Remove(file))
+	}
+	copies := []string{".env"}
+	_, err := f.store.UpdateProject(p.Project.ID, model.ProjectPatch{WorktreeCopyPaths: &copies})
+	must(t, err)
+	must(t, os.WriteFile(filepath.Join(repo, ".env"), []byte("fixture"), 0600))
+	must(t, f.wm.PrepareWorktree(repo, worker.Workdir, worker.BranchName, copies, ""))
+	eq(t, f.branchReview(path).Cleanup, true)
+	must(t, os.WriteFile(filepath.Join(worker.Workdir, ".env"), []byte("changed"), 0600))
+	eq(t, f.branchReview(path).CleanupBlocker, "cleanup_files")
+	f.branchRequest(path+"/land/cleanup", response{}, 409)
+	must(t, os.WriteFile(filepath.Join(worker.Workdir, ".env"), []byte("fixture"), 0600))
+	eq(t, f.branchReview(path).Cleanup, true)
 	cleaned := decodeResponse[reviewThreadResult](t, f.branchRequest(path+"/land/cleanup", response{}, 200)).Thread
 	eq(t, cleaned.WorktreeCleaned, true)
 	eq(t, gitReviewTest(t, repo, "branch", "--list", worker.BranchName), "")
@@ -355,6 +381,8 @@ func TestLandWorkerFromNonDefaultRepositorySubdirectory(t *testing.T) {
 	checked := decodeWorkerTool[struct{ Check model.ThreadCheck }](t,
 		f.workerTool(p, worker, "run_worker_check", response{"expected_head": head}))
 	eq(t, checked.Check.Status, "passed")
+	must(t, os.WriteFile(filepath.Join(secondRepo, ".git/info/exclude"), []byte("*.pyc\n"), 0600))
+	must(t, os.WriteFile(filepath.Join(worker.Workdir, "module.pyc"), nil, 0444))
 	landing := decodeWorkerTool[workerLandingResult](t, f.workerTool(p, worker, "land_worker_thread",
 		response{"expected_head": head, "cleanup_worktree": true}))
 	eq(t, landing.Landed, true)
@@ -676,6 +704,10 @@ func TestCoordinatorDismissAndCleanup(t *testing.T) {
 		t.Run(state, func(t *testing.T) {
 			f, p, worker := reviewFixture(t, "")
 			switch state {
+			case "merged":
+				must(t, os.WriteFile(filepath.Join(p.Project.WorkspacePath, ".git/info/exclude"), []byte(".pytest_cache/\n"), 0600))
+				must(t, os.Mkdir(filepath.Join(worker.GitDir(), ".pytest_cache"), 0700))
+				must(t, os.WriteFile(filepath.Join(worker.GitDir(), ".pytest_cache/results"), nil, 0444))
 			case "dirty":
 				must(t, os.WriteFile(filepath.Join(worker.GitDir(), "draft.txt"), []byte("draft\n"), 0600))
 			case "unmerged":

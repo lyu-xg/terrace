@@ -23,10 +23,10 @@ type branchWorktrees interface {
 	InspectBranch(repo, dir, branch, base string) (worktree.BranchState, error)
 	BranchCommitsAhead(repo, branch, base string) (bool, error)
 	GetDiffSummaryAt(dir, branch, base string, state worktree.BranchState, opts model.DiffOptions) model.DiffSummary
-	HasIgnoredFiles(dir string) (bool, error)
+	HasRetainedIgnoredFiles(repo, dir string, copyPaths []string) (bool, error)
 	PrepareLand(repo, dir, branch, base, head, baseSHA, mode string) (worktree.BranchState, error)
 	FinishLand(repo, dir, branch, base string, reviewed worktree.BranchState) error
-	CleanupLanded(repo, root, dir, branch, base, landedHead string) error
+	CleanupLanded(repo, root, dir, branch, base, landedHead string, copyPaths ...string) error
 }
 
 type ReviewSnapshot struct {
@@ -160,7 +160,7 @@ func (o *Orchestrator) ReviewThread(id string, refresh bool) (*ReviewSnapshot, e
 	}
 	r.Cleanup = r.Landed && !busy && t.PendingRequest == nil && !r.Dirty
 	if r.Cleanup && err == nil {
-		ignored, ignoredErr := o.branchWorktrees.HasIgnoredFiles(t.GitDir())
+		ignored, ignoredErr := o.branchWorktrees.HasRetainedIgnoredFiles(reviewRepository(p, t), t.GitDir(), p.WorktreeCopyPaths)
 		if ignoredErr != nil {
 			r.Cleanup, r.CleanupBlocker = false, "git_state"
 		} else if ignored {
@@ -642,7 +642,7 @@ func (o *Orchestrator) cleanupLandedWorktree(p *model.Project, t *model.Thread, 
 		return nil, ErrReviewUnavailable
 	}
 	root := filepath.Join(o.dirs.WorktreesDir, p.ID)
-	if err := o.branchWorktrees.CleanupLanded(reviewRepository(p, t), root, t.GitDir(), t.BranchName, t.BaseBranch, head); err != nil {
+	if err := o.branchWorktrees.CleanupLanded(reviewRepository(p, t), root, t.GitDir(), t.BranchName, t.BaseBranch, head, p.WorktreeCopyPaths...); err != nil {
 		return nil, err
 	}
 	cleaned := true

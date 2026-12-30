@@ -151,7 +151,7 @@ func (o *Orchestrator) cleanupWorkerCheckout(project *model.Project, thread mode
 	if o.worktrees == nil || root == "" {
 		return model.WorktreeCleanup{Reason: "Managed worktree storage is unavailable."}
 	}
-	return o.worktrees.CleanupWorktree(threadRepoPath(project, thread), root, thread.GitDir(), thread.BranchName, thread.BaseBranch)
+	return o.worktrees.CleanupWorktree(threadRepoPath(project, thread), root, thread.GitDir(), thread.BranchName, thread.BaseBranch, project.WorktreeCopyPaths...)
 }
 
 func (o *Orchestrator) failedWorktree(workspace, root, workdir, branch, base string, err error) error {

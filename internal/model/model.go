@@ -654,8 +654,11 @@ type AgentDriver interface {
 
 // JanitorPlan is used only for managed background and operator cleanups.
 type JanitorPlan struct {
-	DryRun       bool
-	Archive      string
-	Orphan       bool
-	BeforeRemove func() error
+	CopyPaths          []string
+	AllowResolvedLocal bool
+	Bundle             string
+	DryRun             bool
+	Archive            string
+	Orphan             bool
+	BeforeRemove       func() error
 }

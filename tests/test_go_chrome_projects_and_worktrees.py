@@ -529,6 +529,7 @@ class GoChromeProjectsAndWorktreesTest(go_chrome_harness.GoChromeTest):
         await self.click("#disk-form input[name=compact_enabled]")
         await self.click("#disk-form input[name=backup_rotate_enabled]")
         await self.fill("#disk-form input[name=idle_days]", "7")
+        await self.fill("#disk-form input[name=resolved_idle_hours]", "48")
         await self.fill("#disk-form input[name=tmp_hours]", "36")
         await self.click("#disk-form input[name=enabled]")
         await self.click("#disk-form input[name=tmp_enabled]")
@@ -536,7 +537,7 @@ class GoChromeProjectsAndWorktreesTest(go_chrome_harness.GoChromeTest):
         await self.wait("!q('#disk-real').matches(':disabled') && q('#disk-summary').textContent.includes('0 项临时文件可清理')")
         saved = self.api("/api/disk")["policy"]
         self.assertEqual((saved["enabled"], saved["tmp_enabled"], saved["system_tmp"]), (True, False, False))
-        self.assertEqual((saved["idle_days"], saved["tmp_hours"]), (7, 36))
+        self.assertEqual((saved["idle_days"], saved["tmp_hours"], saved["resolved_idle_hours"]), (7, 36, 48))
         self.assertEqual((saved["compact_enabled"], saved["compact_after_days"],
                           saved["backup_rotate_enabled"], saved["backup_keep_weekly"]), (True, 9, True, 2))
         self.assertEqual(json.loads((self.data / "janitor.json").read_text()), saved)

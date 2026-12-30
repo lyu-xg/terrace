@@ -4,6 +4,18 @@ This changelog follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) 
 
 ## [Unreleased]
 
+## [1.5.13] - 2026-12-31
+
+### Added
+
+- **Scoped \`record_only\` channel recorder credentials**: add repeatable \`--channel-recorder id=token_file\` alongside \`--channel-adapter\` so mirror-only callers can authenticate strictly to \`POST /channel/v1/outbound/record\` for their bound adapter while receiving \`403 Forbidden\` on \`/outbound/send\`, \`/events\`, \`/outbox*\`, and all other \`/channel/v1/*\` routes, rejecting duplicate tokens across flags (#229).
+- **Binding-scoped quoted outbound recall & watermark observability**: resolve explicitly quoted historic outbound/mirrored \`platform_message_id\` references strictly within active binding boundaries (even beyond the 10-row unseen window or already-consumed watermark) with UTF-8-safe 2,400-byte truncation, deduplication, and control/bidi sanitization without misadvancing \`outbound_seen_seq\`; expose per-thread \`outbound_seen_seq\` and \`unseen_outbound_count\` on \`GET /api/projects/{id}/channel-bindings\` and log content-free truncation metrics (#229).
+- **\`project_memory_patch\` metadata updates**: add \`project_memory_patch\` MCP tool and \`PatchMemory\` DB operation to update \`pinned\` and/or \`superseded_by\` by \`item_id\` within the caller's project without rewriting \`content\`, supporting atomic \`expected_updated_at\` optimistic concurrency checks, self-reference rejection, and standard write-permission enforcement (#229).
+
+### Notes
+
+- Zero database migration (SQLite Schema 55 unchanged from \`v1.5.0\`–\`v1.5.12\`).
+
 ## [1.5.12] - 2026-12-31
 
 ### Added

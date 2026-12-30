@@ -121,6 +121,17 @@ func (d chatProbeDriver) PrepareTurn(req *model.TurnRequest) {
 
 func (d chatProbeDriver) RunTurn(ctx context.Context, req model.TurnRequest, emit func(model.DriverEvent)) error {
 	emit(model.DriverEvent{Type: "session_id", Data: map[string]any{"session_id": "synthetic"}})
+	trace := func(data map[string]any) { emit(model.DriverEvent{Type: "work_trace", Data: data}) }
+	trace(map[string]any{"kind": "thinking", "id": "a", "text": "Initial heading"})
+	trace(map[string]any{"kind": "commentary", "id": "b", "text": "Internal note"})
+	trace(map[string]any{"kind": "tool", "id": "t", "text": "Command"})
+	trace(map[string]any{"kind": "thinking", "id": "a", "text": "Revised"})
+	trace(map[string]any{"kind": "thinking", "id": "a", "delta": " heading"})
+	trace(map[string]any{"kind": "thinking", "id": "b", "text": "Draft"})
+	trace(map[string]any{"action": "remove", "id": "b"})
+	trace(map[string]any{"action": "remove", "kind": "tool", "id": "a"})
+	trace(map[string]any{"action": "remove", "id": "unknown"})
+	trace(map[string]any{"action": "unknown", "kind": "thinking", "id": "a", "text": "ignored"})
 	d.ready <- req
 	select {
 	case action := <-d.release:
@@ -212,7 +223,7 @@ func TestChatStopAndTerminalFailures(t *testing.T) {
 			if action == "finish" {
 				want = "done"
 			}
-			if err != nil || live.Status != want {
+			if err != nil || live.Status != want || live.WorkedMS <= 0 || len(live.WorkTrace) != 1 || live.WorkTrace[0].Text != "Revised heading" {
 				t.Fatal(live, err)
 			}
 		})
@@ -274,5 +285,67 @@ func TestChatAttachmentDeleteDuringClaim(t *testing.T) {
 	}
 	if err := o.CancelChat(c.ID); err != nil {
 		t.Fatal(err)
+	}
+}
+
+func TestChatThinkingStreamAndCompact(t *testing.T) {
+	t.Setenv("HOME", t.TempDir())
+	o, d, driver, path := handoffFixture(t)
+	o.dirs.CtxDir = filepath.Join(filepath.Dir(path), "ctx")
+	probe := chatProbeDriver{driver, make(chan model.TurnRequest, 1), make(chan string, 1)}
+	o.drivers = func(string) (model.AgentDriver, error) { return probe, nil }
+	c, err := d.CreateChatThread(model.ChatThread{Driver: "agy"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, compact := range []bool{false, true} {
+		start, _, _, unsubscribe := o.ChatBus().SubscribeAfter("", 0)
+		unsubscribe()
+		result, err := o.SubmitChat(c.ID, ChatInput{Content: "start"}, compact)
+		if err != nil {
+			t.Fatal(err)
+		}
+		select {
+		case <-probe.ready:
+		case <-time.After(5 * time.Second):
+			t.Fatal("driver missing")
+		}
+		o.mu.Lock()
+		run := o.chats[c.ID]
+		o.mu.Unlock()
+		if !compact {
+			live, err := d.GetThreadMessage(c.ID, result["assistant_message"].(model.Message).ID)
+			if err != nil || len(live.WorkTrace) != 1 || live.WorkTrace[0].Text != "Initial heading" {
+				t.Fatal("missing streaming snapshot", live, err)
+			}
+		}
+		probe.release <- "finish"
+		select {
+		case <-run.done:
+		case <-time.After(5 * time.Second):
+			t.Fatal("driver stuck")
+		}
+		_, events, _, cancel := o.ChatBus().SubscribeAfter(start.Epoch, start.LatestSeq)
+		cancel()
+		var count int
+		for _, event := range events {
+			if event.Type != "message.trace" {
+				continue
+			}
+			count++
+			for _, item := range event.Data["work_trace"].([]model.WorkTraceItem) {
+				if item.Kind != "thinking" {
+					t.Fatal(item)
+				}
+			}
+		}
+		if compact {
+			thread, err := d.GetChatThread(c.ID)
+			if count != 0 || err != nil || thread.Summary != "response" {
+				t.Fatal(count, thread, err)
+			}
+		} else if count != 5 {
+			t.Fatalf("got %d trace updates", count)
+		}
 	}
 }

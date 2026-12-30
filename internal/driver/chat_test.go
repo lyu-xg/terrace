@@ -279,3 +279,28 @@ func TestChatAgyLargePromptOnStdin(t *testing.T) {
 		t.Fatal("incorrect stream input")
 	}
 }
+
+func TestChatThinkingStreams(t *testing.T) {
+	for name, script := range map[string]string{
+		"agy": `cat >/dev/null
+echo '{"event":"step_update","step_update":{"step_type":"agent_response","step_index":1,"thinking":"Compare options"}}'
+echo '{"event":"result","result":{"status":"SUCCESS","response":"ok"}}'
+`,
+		"pi": piReadPrompt + `
+echo '{"type":"message_start","message":{"role":"assistant"}}'
+echo '{"type":"message_update","assistantMessageEvent":{"type":"thinking_delta","delta":"Compare options"}}'
+echo '{"type":"message_end","message":{"role":"assistant","content":[{"type":"text","text":"ok"}],"stopReason":"stop"}}'
+echo '{"type":"agent_settled","aborted":false}'
+`,
+	} {
+		t.Run(name, func(t *testing.T) {
+			req := fixtureRequest(t)
+			req.Role = "chat"
+			events := runTurn(t, mockCLI(t, req, name, script), req)
+			trace := eventData(t, events, "work_trace")
+			if trace["kind"] != "thinking" || firstText(trace["text"], trace["delta"]) != "Compare options" {
+				t.Fatal(trace)
+			}
+		})
+	}
+}

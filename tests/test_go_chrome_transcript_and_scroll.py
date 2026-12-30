@@ -281,6 +281,12 @@ class GoChromeTranscriptAndScrollTest(go_chrome_harness.GoChromeTest):
         ]):
             await self.fill("#composer-input", prompt)
             await self.click("#btn-send")
+            if prompt != prompts[-1]:
+                await self.wait("q('.is-streaming .activity-fold')")
+                await self.cdp.eval_js("""(() => {
+                    const fold = document.querySelector('.is-streaming .activity-fold');
+                    if (!fold.open) fold.querySelector('summary').click();
+                })()""")
             await self.wait(f"({ready}) && !q('#message-list [data-optimistic]') && !q('#btn-send').disabled")
 
         async def capture(name):
@@ -1112,6 +1118,8 @@ class GoChromeTranscriptAndScrollTest(go_chrome_harness.GoChromeTest):
         await self.fill("#composer-input", "Read the examples")
         async with self.websocket() as ws:
             await self.click("#btn-send")
+            await self.wait("q('.activity-fold.is-live:not([open])')")
+            await self.click(".activity-fold > summary")
             await self.wait("q('.msg-wrap.is-streaming') && q('.activity-fold[open] .work-tool-label')?.textContent === 'Read files'")
             self.assertEqual(await self.cdp.eval_js("document.querySelectorAll('.tool-card').length"), 0)
             await self.click(".work-tool-group > summary")
@@ -1128,6 +1136,65 @@ class GoChromeTranscriptAndScrollTest(go_chrome_harness.GoChromeTest):
             with self.subTest(viewport=(width, height)):
                 await self.cdp.set_viewport(width, height, mobile=width == 390)
                 await self.assert_tool_rows_keep_natural_height()
+
+    async def test_chat_thinking_excerpt_rotates_and_reloads(self):
+        await self.open()
+        await self.click("#btn-mode-chat")
+        await self.wait("location.hash.startsWith('#chat/chat_') && q('#composer-wrap').checkVisibility()")
+        chat = await self.cdp.eval_js("location.hash.split('/')[1]")
+        (self.root / "hold-trace-completion").touch()
+        (self.root / "trace-steps.json").write_text(json.dumps([
+            {"step_type": "thinking", "step_index": 1, "text": "**Comparing the two routes**"},
+            {"step_type": "thinking", "step_index": 2, "text": "## Checking trail conditions\n\nThe upper trail is dry."},
+        ]))
+        self.set_reply("Take the upper trail.")
+        await self.fill("#composer-input", "Which route should I take?")
+        await self.click("#btn-send")
+        await self.wait("q('.activity-fold.is-live:not([open]) .work-trace-label')?.textContent === 'Comparing the two routes'")
+        await self.click(".activity-fold > summary")
+        await self.wait("q('.activity-fold[open] .work-trace-body')?.textContent.includes('upper trail is dry')")
+        await self.wait("q('.activity-fold[open] .work-trace-label')?.textContent === 'Checking trail conditions'")
+        await self.wait("getComputedStyle(q('.activity-fold .work-trace-label')).maskImage.includes('linear-gradient')")
+        await self.wait("!q('.work-trace-previous')")
+        (self.root / "complete-trace").touch()
+        settled = "q('.activity-fold:not(.is-live):not([open]) .work-trace-label')?.textContent.startsWith('Thought for ')"
+        await self.wait(settled)
+        await self.cdp.reload()
+        await self.wait(settled)
+        self.assertGreater(self.api(f"/api/chats/{chat}/messages")["messages"][-1]["worked_ms"], 0)
+        await self.click(".activity-fold > summary")
+        await self.wait("q('.work-trace-body')?.textContent.includes('upper trail is dry')")
+
+    async def test_live_thinking_resets_between_tools_and_reply(self):
+        tid = self.new_project("Thinking phases")["coordinator"]["id"]
+        await self.open(thread=tid)
+        labels = await self.cdp.eval_js("""(async () => {
+            const {state, conversationPanes} = await import('./static/app/state.js');
+            const {renderMessages, updateStreamingMessageDom} = await import('./static/app/timeline.js');
+            const pane = conversationPanes.coordinator, tid = pane.activeThreadId;
+            const m = {id: 'sample', thread_id: tid, role: 'assistant', status: 'streaming',
+                created_at: new Date().toISOString(), content: '', tool_calls: [],
+                work_trace: [{kind: 'thinking', text: '## Review the inputs'}]};
+            state.messagesByThread[tid] = [m];
+            renderMessages(pane);
+            const label = () => document.querySelector('.activity-fold.is-live .work-trace-label').textContent;
+            const labels = [label()];
+            const patch = mode => {
+                updateStreamingMessageDom(tid, m.id, mode);
+                labels.push(label());
+            };
+            m.work_trace.push({kind: 'tool', tool_id: 't', tool_name: 'read_file'});
+            m.tool_calls.push({id: 't', name: 'read_file', status: 'running'});
+            patch('tools');
+            m.tool_calls[0].status = 'done';
+            patch('tools');
+            m.work_trace.push({kind: 'thinking', text: '## Compare the results'});
+            patch('trace');
+            m.content = 'The files match.';
+            patch('text');
+            return labels;
+        })()""")
+        self.assertEqual(labels, ["Review the inputs", "Reading files", "Working", "Compare the results", "Working"])
 
     async def test_work_trace_follows_streaming_reply_and_manual_toggles(self):
         tid = self.new_project("Trace")["coordinator"]["id"]
@@ -1148,11 +1215,15 @@ class GoChromeTranscriptAndScrollTest(go_chrome_harness.GoChromeTest):
                 return document.querySelector('.activity-fold').open;
             };
         })()""")
+        await self.wait("q('.activity-fold.is-live:not([open])')")
+        await self.click(".activity-fold > summary")
         await self.wait("q('.activity-fold[open] .work-trace-thinking')")
+        self.assertTrue(await self.cdp.eval_js("patchTrace('', 'trace')"))
+        self.assertTrue(await self.cdp.eval_js("patchTrace('', 'render')"))
         await self.click(".work-tool-group > summary")
         await self.wait("q('.work-tool-group[open] .tool-card')")
         self.assertFalse(await self.cdp.eval_js("patchTrace('Checking', 'text')"))
-        self.assertTrue(await self.cdp.eval_js("patchTrace('', 'text')"))
+        self.assertFalse(await self.cdp.eval_js("patchTrace('', 'text')"))
         self.assertFalse(await self.cdp.eval_js("patchTrace('Answer', 'trace')"))
         self.assertFalse(await self.cdp.eval_js("patchTrace('Answer', 'text')"))
         await self.click(".activity-fold > summary")
@@ -3104,6 +3175,11 @@ class GoChromeTranscriptAndScrollTest(go_chrome_harness.GoChromeTest):
         await self.fill("#composer-input", "Install Pi coding agent CLI locally and verify it works")
         async with self.websocket() as ws:
             await self.click("#btn-send")
+            # The heading shrinks to a tool label while the fixture streams.
+            # Click only once the command is active and the target has stopped moving.
+            await self.wait("q('.activity-fold.is-live:not([open]) > summary:not(.is-morphing) "
+                            ".work-trace-label')?.textContent === 'Running command'")
+            await self.click(".activity-fold.is-live > summary")
             await self.wait(
                 "q('.msg-wrap.is-streaming') && "
                 "q('.activity-fold.is-live[open]') && "
@@ -3133,7 +3209,8 @@ class GoChromeTranscriptAndScrollTest(go_chrome_harness.GoChromeTest):
                 };
             })()""")
             self.assertFalse(live_state["hasBlinkingCursor"], live_state)
-            self.assertTrue(live_state["open"] and live_state["hasShimmer"], live_state)
+            self.assertTrue(live_state["open"], live_state)
+            self.assertFalse(live_state["hasShimmer"], live_state)
             self.assertEqual(live_state["liveLabel"], "Running command", live_state)
             self.assertRegex(live_state["elapsed"], r"^(?:<1s|\d+s|\d+m(?: \d+s)?)$", live_state)
             self.assertFalse(live_state["bubbleExists"], live_state)
@@ -4043,7 +4120,7 @@ class GoChromeTranscriptAndScrollTest(go_chrome_harness.GoChromeTest):
         await self.assert_swipe_layout(width, height)
 
     async def test_live_status_capsule_orb_tool_morph_reply_handoff_and_reduced_motion(self):
-        """Verify live capsule pill, gooey orb <-> tool icon morphing, elapsed-tick isolation, reply reveal, settled quietness, and reduced-motion."""
+        """Verify borderless live status, stars <-> tool icon morphing, elapsed-tick isolation, reply reveal, settled quietness, and reduced-motion."""
         cli = self.root / "missing-pi"
         cli.write_text(
             """#!/usr/bin/env python3
@@ -4153,13 +4230,28 @@ sys.stdin.readline()
             thinking_check = await self.cdp.eval_js("""(() => {
                 const live = document.querySelector('.work-live-status');
                 const cs = getComputedStyle(live);
-                const orbGoo = live.querySelector('.work-orb-goo');
+                const stars = live.querySelector('.work-stars');
+                const box = live.querySelector('.work-status-indicator').getBoundingClientRect();
+                const center = new DOMPoint(12, 12).matrixTransform(stars.getScreenCTM());
+                // At full pulse every point must fit inside the circle swept by the rotating stars.
+                const fits = [...stars.querySelectorAll('path')].every(path => {
+                    const length = path.getTotalLength();
+                    const matrix = stars.getScreenCTM();
+                    for (let i = 0; i <= 100; ++i) {
+                        const p = path.getPointAtLength(length * i / 100).matrixTransform(matrix);
+                        if (Math.hypot(p.x - center.x, p.y - center.y) > box.width / 2) return false;
+                    }
+                    return true;
+                });
                 return {
+                    box: [box.width, box.height],
+                    fits: fits && box.left >= live.getBoundingClientRect().left &&
+                        Math.abs(center.x - box.left - 10) < 0.1 && Math.abs(center.y - box.top - 10) < 0.1,
                     filterDefsCount: document.querySelectorAll('#terrace-goo-orb').length,
                     mode: live.dataset.indicatorMode,
-                    borderRadius: parseFloat(cs.borderTopLeftRadius),
+                    border: cs.borderWidth, shadow: cs.boxShadow, background: cs.backgroundColor,
                     height: Math.round(live.getBoundingClientRect().height),
-                    orbFilter: getComputedStyle(orbGoo).filter,
+                    stars: stars.querySelectorAll("path").length,
                     elapsedAriaHidden: live.querySelector('.work-trace-elapsed')?.getAttribute('aria-hidden'),
                     audit: window.__motionAudit,
                     overflow: document.documentElement.scrollWidth - document.documentElement.clientWidth,
@@ -4167,9 +4259,12 @@ sys.stdin.readline()
             })()""")
             self.assertEqual(thinking_check["filterDefsCount"], 1, thinking_check)
             self.assertEqual(thinking_check["mode"], "orb", thinking_check)
-            self.assertGreaterEqual(thinking_check["borderRadius"], 16, thinking_check)
-            self.assertGreaterEqual(thinking_check["height"], 32, thinking_check)
-            self.assertIn("terrace-goo-orb", thinking_check["orbFilter"], thinking_check)
+            self.assertEqual(thinking_check["border"], "0px")
+            self.assertEqual(thinking_check["shadow"], "none")
+            self.assertEqual(thinking_check["background"], "rgba(0, 0, 0, 0)")
+            self.assertEqual(thinking_check["stars"], 3)
+            self.assertEqual(thinking_check["box"], [20, 20])
+            self.assertTrue(thinking_check["fits"], thinking_check)
             self.assertEqual(thinking_check["elapsedAriaHidden"], "true", thinking_check)
             self.assertEqual(thinking_check["audit"]["phaseRevealCount"], 0, thinking_check)
             self.assertEqual(thinking_check["audit"]["widthStyleWrites"], 0, thinking_check)
@@ -4184,15 +4279,20 @@ sys.stdin.readline()
             await self.wait("!q('.activity-fold.is-live > summary').classList.contains('is-morphing')")
             dispatch_capsule = await self.cdp.eval_js("""(() => {
                 const summary = document.querySelector('.activity-fold.is-live > summary');
+                const box = summary.querySelector('.work-status-indicator').getBoundingClientRect();
+                const icon = summary.querySelector('.work-status-tool-ico svg.work-tool-svg').getBoundingClientRect();
                 return {
                     inlineWidth: summary.style.width,
-                    hasToolSvg: Boolean(summary.querySelector('.work-status-tool-ico svg.work-tool-svg')),
+                    toolFits: box.width === 20 && box.height === 20 && icon.width > 0 && icon.height > 0 &&
+                        icon.width <= box.width && icon.height <= box.height &&
+                        Math.abs(icon.left + icon.width / 2 - box.left - 10) < 0.1 &&
+                        Math.abs(icon.top + icon.height / 2 - box.top - 10) < 0.1,
                     orbOpacity: Number(getComputedStyle(summary.querySelector('.work-status-orb')).opacity),
                     toolOpacity: Number(getComputedStyle(summary.querySelector('.work-status-tool-ico')).opacity),
                 };
             })()""")
             self.assertEqual(dispatch_capsule["inlineWidth"], "", dispatch_capsule)
-            self.assertTrue(dispatch_capsule["hasToolSvg"], dispatch_capsule)
+            self.assertTrue(dispatch_capsule["toolFits"], dispatch_capsule)
 
             # Complete dispatch tool -> inline running worker row appears + capsule returns to Working orb.
             (self.root / "step-dispatch-done").write_text("ok")
@@ -4289,30 +4389,24 @@ sys.stdin.readline()
             reveals_after_second = await self.cdp.eval_js("window.__bubbleReveals")
             self.assertEqual(reveals_after_second, reveals_after_first)
 
-            # Emulate prefers-reduced-motion: reduce -> orb filter/split & animations disabled, instant phase change.
+            # Emulate prefers-reduced-motion: reduce -> stars and compact orb animations disabled, instant phase change.
             await self.cdp.send("Emulation.setEmulatedMedia", {
                 "features": [{"name": "prefers-reduced-motion", "value": "reduce"}],
             })
             reduced_check = await self.cdp.eval_js("""(() => {
                 const summary = document.querySelector('.activity-fold.is-live > summary');
-                const goo = summary.querySelector('.work-orb-goo');
-                const dotA = summary.querySelector('.work-orb-dot-a');
-                const dotB = summary.querySelector('.work-orb-dot-b');
+                const stars = summary.querySelector('.work-stars');
                 const workLbl = document.querySelector('.coord-dispatch-working-label');
                 const dispatch = document.querySelector('.coord-dispatch-row .status-dot.running');
                 return {
                     dispatchShadow: getComputedStyle(dispatch).boxShadow,
                     dispatchAnim: getComputedStyle(dispatch.querySelector('.work-orb-dot-a')).animationName,
                     dispatchSplit: getComputedStyle(dispatch.querySelector('.work-orb-dot-b')).display,
-                    gooFilter: getComputedStyle(goo).filter,
-                    dotAAnim: getComputedStyle(dotA).animationName,
-                    dotBDisplay: getComputedStyle(dotB).display,
+                    stars: stars.getAnimations({subtree:true}).length,
                     workAnim: getComputedStyle(workLbl).animationName,
                 };
             })()""")
-            self.assertEqual(reduced_check["gooFilter"], "none", reduced_check)
-            self.assertEqual(reduced_check["dotAAnim"], "none", reduced_check)
-            self.assertEqual(reduced_check["dotBDisplay"], "none", reduced_check)
+            self.assertEqual(reduced_check["stars"], 0)
             self.assertEqual(reduced_check["workAnim"], "none", reduced_check)
             self.assertEqual(reduced_check["dispatchShadow"], "none", reduced_check)
             self.assertEqual(reduced_check["dispatchAnim"], "none", reduced_check)

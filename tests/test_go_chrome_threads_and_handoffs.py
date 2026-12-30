@@ -6005,7 +6005,7 @@ class GoChromeThreadsAndHandoffsTest(go_chrome_harness.GoChromeTest):
                 await self.wait(
                     f"document.documentElement.dataset.projectAccent === '{active}' && "
                     f"document.documentElement.dataset.theme === '{theme}' && location.hash === '#thread/{tid}' && "
-                    "q('#coordinator-slot .running .work-orb-dot') && q('.work-status-orb .work-orb-dot')"
+                    "q('#coordinator-slot .running .work-orb-dot') && q('.work-status-orb .work-stars path')"
                 )
                 await self.click("#btn-sidebar-tasks")
                 await self.visible("#modal-tasks")
@@ -6023,7 +6023,8 @@ class GoChromeThreadsAndHandoffsTest(go_chrome_harness.GoChromeTest):
                     const fills = selectors => selectors.map(s => style(s + ' .work-orb-dot').fill);
                     const aggregate = fills(['#btn-sidebar-tasks .sidebar-tasks-running-dot',
                         '.tasks-summary-running .sidebar-tasks-running-dot', '.tasks-section-dot.is-running']);
-                    const single = fills(['#coordinator-slot .running', '.work-status-orb']);
+                    const single = [style('#coordinator-slot .running .work-orb-dot').fill,
+                        style('.work-status-orb .work-stars path').fill];
                     // Pinned running counts provide an independent, theme-aware reference.
                     const palette = {};
                     for (const pill of document.querySelectorAll('#pinned-projects-list .project-running-count')) {

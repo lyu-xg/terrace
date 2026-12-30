@@ -1,6 +1,6 @@
 import {
   state, escHtml, tr, CHEVRON_SVG, TOOL_TERMINAL_SVG, TOOL_WEB_SVG, TOOL_FILE_SVG, TOOL_EDIT_SVG,
-  TOOL_SEARCH_SVG, TOOL_WORKER_SVG, TOOL_GENERIC_SVG, WORK_ORB_SVG, workTraceUserChoice, openWorkToolGroups,
+  TOOL_SEARCH_SVG, TOOL_WORKER_SVG, TOOL_GENERIC_SVG, workTraceUserChoice, openWorkToolGroups,
   toolCallsByThread, THREAD_ID,
 } from "./state.js";
 import { threadStatusDot } from "./thread-status.js";
@@ -265,16 +265,132 @@ import { preview } from "./boot.js";
     );
   }
 
-  function formatLiveWorkStatus(message) {
+  function extractThinkingExcerptFromText(text) {
+    if (typeof text !== "string" || !text.trim()) return "";
+    const plain = s => s.replace(/\[([^\]]+)\]\([^)]*\)/g, "$1")
+      .replace(/^\s*(?:>|[-+*]|\d+\.)\s+/gm, "").replace(/[*~\x60]|_{2}/g, "")
+      .replace(/\s+/g, " ").trim()
+      .replace(/^(?:(?:okay|wait|hmm|first)[,，]?\s+|let me\s+|(?:好的|嗯|让我先)[，,]?\s*)+/i, "");
+    const clean = s => plain(s).replace(/[\s:：.。#]+$/u, "");
+    const chinese = (s) => /\p{Script=Han}/u.test(s);
+    const clip = (s) => {
+      const limit = chinese(s) ? 34 : 64;
+      const chars = Array.from(s);
+      if (chars.length <= limit) return s;
+      let prefix = chars.slice(0, limit - 1).join("");
+      if (/[a-z0-9]/i.test(chars[limit - 1])) prefix = prefix.replace(/[a-z0-9_-]+$/i, "");
+      return prefix.trimEnd() ? prefix.trimEnd() + "…" : "";
+    };
+
+    // Exclude fenced code from both heading and prose candidates, even mid-stream.
+    let fence = "";
+    const lines = [];
+    for (const line of text.split(/\r?\n/)) {
+      const marker = line.trim().match(/^(\x60{3,}|~{3,})(.*)$/);
+      if (fence) {
+        if (marker && marker[1].startsWith(fence) && !marker[2]) fence = "";
+      } else if (marker && !(marker[1][0] === "\x60" && marker[2].includes("\x60"))) {
+        fence = marker[1];
+        lines.push("");
+      } else {
+        lines.push(line);
+      }
+    }
+    for (let i = lines.length - 1; i >= 0; i--) {
+      const match = lines[i].trim().match(/^(?:#{1,4}\s+(.+)|\*\*(.+?)\*\*[:：.。]?)$/);
+      if (!match || match[2]?.includes("**")) continue;
+      const heading = clean(match[1] || match[2]);
+      if (heading.length >= (chinese(heading) ? 2 : 4) && /[\p{L}\p{N}]/u.test(heading)) return clip(heading);
+    }
+    const paragraph = plain(lines.join("\n").trim().split(/\n\s*\n/).at(-1));
+    if (!/[\p{L}\p{N}]/u.test(paragraph)) return "";
+    const sentences = paragraph.split(/(?<=[。！？!?；;])|(?<=\.)(?=\s)/u)
+      .filter(s => /[。！？!?；;.]$/.test(s));
+    for (let i = sentences.length - 1; i >= 0; i--) {
+      const sentence = clean(sentences[i]);
+      if (sentence.length >= (chinese(sentence) ? 8 : 10)) return clip(sentence);
+    }
+    if (sentences.length) return "";
+    const readable = s => s.length >= (chinese(s) ? 8 : 18);
+    const clause = paragraph.split(/[,，:：]|\s[—–-]\s/)[0].trim();
+    if (readable(clause)) return clip(clause);
+    return readable(paragraph) ? clip(paragraph) : "";
+  }
+
+  function extractThinkingExcerpt(message) {
+    const latest = message?.work_trace?.findLast?.(item => item?.kind === "thinking");
+    return extractThinkingExcerptFromText(latest ? latest.text : message?.thinking);
+  }
+
+  const thinkingExcerpts = new Map();
+
+  function clearThinkingExcerpt(id) {
+    const entry = thinkingExcerpts.get(id);
+    if (entry?.timer != null) clearTimeout(entry.timer);
+    thinkingExcerpts.delete(id);
+  }
+
+  function displayedThinkingExcerpt(message, el, excerpt) {
+    const id = message.id;
+    if (!id || !el) return excerpt;
+    let entry = thinkingExcerpts.get(id);
+    // A new paragraph or trace may arrive a few tokens at a time.
+    if (entry && !excerpt) {
+      excerpt = entry.text;
+    }
+    if (!excerpt || message.status !== "streaming") {
+      clearThinkingExcerpt(id);
+      return excerpt;
+    }
+    const now = Date.now();
+    if (!entry) {
+      entry = { text: excerpt, since: now };
+      thinkingExcerpts.set(id, entry);
+    }
+    entry.el = el;
+    // Keep the first readable wording stable as the same sentence grows.
+    const core = s => s.toLowerCase().replace(/[^\p{L}\p{N}]/gu, "").slice(0, 16);
+    const before = core(entry.text), after = core(excerpt);
+    const changed = !before.startsWith(after) && !after.startsWith(before);
+    const remaining = 2600 - (now - entry.since);
+    if (changed && remaining > 0) {
+      entry.pending = message;
+      if (entry.timer == null) {
+        entry.timer = setTimeout(() => {
+          entry.timer = null;
+          if (!entry.el.isConnected) return clearThinkingExcerpt(id);
+          syncLiveCapsuleElement(entry.el, entry.pending, { withCaret: entry.el.tagName === "SUMMARY" });
+        }, remaining);
+      }
+    } else {
+      if (entry.timer != null) clearTimeout(entry.timer);
+      entry.timer = null;
+      entry.pending = null;
+      if (changed) {
+        entry.text = excerpt;
+        entry.since = now;
+      }
+    }
+    return entry.text;
+  }
+
+  function formatLiveWorkStatus(message, el) {
     const info = summarizeToolCalls(message?.tool_calls);
+    const trace = Array.isArray(message?.work_trace) ? message.work_trace : [];
+    const last = trace.at(-1);
+    const hasReply = Boolean(String(message?.content || "").trim());
+    const thinkingActive = last?.kind === "thinking" ||
+      (!trace.length && typeof message?.thinking === "string" && message.thinking.trim());
+    if (!info.runningTool && !hasReply && thinkingActive) {
+      const excerpt = extractThinkingExcerptFromText(last ? last.text : message.thinking);
+      return displayedThinkingExcerpt(message, el, excerpt) || tr("work.statusThinking");
+    }
+    if (message?.id) clearThinkingExcerpt(message.id);
     if (info.runningTool) {
       const cat = classifyWorkToolCategory(info.runningTool.name, info.runningTool.parameters || info.runningTool.input);
       return tr(WORK_STATUS_KEYS[cat] || "work.statusTool");
     }
-    const trace = Array.isArray(message?.work_trace) ? message.work_trace : [];
-    const last = trace[trace.length - 1];
-    if (last?.kind === "thinking") return tr("work.statusThinking");
-    if (!trace.length && !toolCallsCount(message) && !String(message?.content || "").trim()) {
+    if (!trace.length && !toolCallsCount(message) && !hasReply) {
       return tr("work.statusThinking");
     }
     return tr("work.statusWorking");
@@ -289,6 +405,11 @@ import { preview } from "./boot.js";
     }
     if (isProgressOnly(message) && !message.work_trace?.some(isPublicCommentary)) {
       return hasDur ? tr("work.activityDuration", { duration }) : tr("work.activity");
+    }
+    const trace = message.work_trace || [];
+    if (message.status === "done" && message.content?.trim() && !toolCallsCount(message) &&
+        (trace.length ? trace.every(item => item.kind === "thinking") : message.thinking?.trim())) {
+      return hasDur ? tr("work.thoughtFor", { duration }) : tr("work.thought");
     }
     return hasDur ? tr("work.workedFor", { duration }) : tr("work.trace");
   }
@@ -415,9 +536,10 @@ import { preview } from "./boot.js";
       window.matchMedia("(prefers-reduced-motion: reduce)").matches;
   }
 
-  function resolveLiveWorkState(message) {
+  function resolveLiveWorkState(message, el) {
     const info = summarizeToolCalls(message?.tool_calls);
     if (info.runningTool) {
+      if (message?.id) clearThinkingExcerpt(message.id);
       const category = classifyWorkToolCategory(
         info.runningTool.name,
         info.runningTool.parameters || info.runningTool.input
@@ -430,7 +552,7 @@ import { preview } from "./boot.js";
         phaseKey: `tool:${category}:${label}`,
       };
     }
-    const label = formatLiveWorkStatus(message);
+    const label = formatLiveWorkStatus(message, el);
     return {
       mode: "orb",
       category: "",
@@ -445,19 +567,24 @@ import { preview } from "./boot.js";
     const toolSvg = mode === "tool" ? (WORK_TOOL_ICONS[category] || TOOL_GENERIC_SVG) : "";
     return `
       <span class="work-status-indicator" data-mode="${mode}" data-tool-cat="${escHtml(category)}" aria-hidden="true">
-        <span class="work-status-orb">${WORK_ORB_SVG}</span>
+        <span class="work-status-orb">
+          <svg class="work-stars" viewBox="0 0 24 24" fill="currentColor">
+            <path d="M9 1Q10 7 15 7Q10 8 9 13Q8 8 3 7Q8 7 9 1"/>
+            <path d="M18 8Q19 12 23 13Q19 14 18 18Q17 14 13 13Q17 12 18 8"/>
+            <path d="M8 14Q9 17 12 18Q9 19 8 22Q7 19 4 18Q7 17 8 14"/>
+          </svg>
+        </span>
         <span class="work-status-tool-ico">${toolSvg}</span>
       </span>
     `;
   }
 
-  function renderLiveCapsuleInnerHtml(message, { withCaret = false } = {}) {
-    const liveState = resolveLiveWorkState(message);
+  function renderLiveCapsuleInnerHtml(message, liveState, withCaret) {
     const startedAt = activeStart(message) || "";
     const elapsed = formatElapsedSince(startedAt);
     return `
       ${renderLiveStatusIndicatorHtml(liveState)}
-      <span class="work-trace-label-slot"><span class="work-trace-label work-trace-shimmer">${escHtml(liveState.label)}</span></span>
+      <span class="work-trace-label-slot"><span class="work-trace-label">${escHtml(liveState.label)}</span></span>
       <span class="work-trace-sep" aria-hidden="true">·</span>
       <span class="work-trace-elapsed" data-started-at="${escHtml(startedAt)}" aria-hidden="true">${escHtml(elapsed)}</span>
       ${withCaret ? `<span class="work-trace-caret fold-caret" aria-hidden="true">${CHEVRON_SVG}</span>` : ""}
@@ -537,15 +664,23 @@ import { preview } from "./boot.js";
     timerId = setTimeout(finish, 380);
   }
 
-  function triggerPhaseLabelReveal(el) {
-    if (!el || isWorkReducedMotion()) return;
+  function triggerPhaseLabelReveal(el, previous) {
+    if (!el) return;
     const slot = el.querySelector?.(".work-trace-label-slot");
     if (!slot?.classList) return;
     if (typeof slot._phaseRevealCleanup === "function") {
       slot._phaseRevealCleanup();
       slot._phaseRevealCleanup = null;
     }
+    if (isWorkReducedMotion()) return;
     slot.classList.remove("is-phase-entering");
+    const old = previous && slot.ownerDocument?.createElement("span");
+    if (old) {
+      old.className = "work-trace-previous";
+      old.setAttribute("aria-hidden", "true");
+      old.textContent = previous;
+      slot.appendChild(old);
+    }
     void slot.offsetWidth;
     slot.classList.add("is-phase-entering");
     let cleaned = false;
@@ -554,13 +689,17 @@ import { preview } from "./boot.js";
       if (cleaned) return;
       cleaned = true;
       if (timerId !== null) clearTimeout(timerId);
-      slot.removeEventListener?.("animationend", finish);
+      old?.remove();
+      slot.removeEventListener?.("animationend", onEnd);
       if (slot._phaseRevealCleanup === finish) slot._phaseRevealCleanup = null;
       slot.classList.remove("is-phase-entering");
     };
     slot._phaseRevealCleanup = finish;
-    slot.addEventListener?.("animationend", finish, { once: true });
-    timerId = setTimeout(finish, 320);
+    const onEnd = event => {
+      if (event.animationName === "workLabelReveal") finish();
+    };
+    slot.addEventListener?.("animationend", onEnd);
+    timerId = setTimeout(finish, 750);
   }
 
   function triggerToolIconSwap(indicator) {
@@ -596,6 +735,7 @@ import { preview } from "./boot.js";
     if (!Number.isFinite(width) || width <= 0) return null;
     return {
       width,
+      label: el.querySelector?.(".work-trace-label")?.textContent,
       phaseKey: el.dataset?.livePhase || "",
       mode: el.dataset?.indicatorMode || "",
       category: el.dataset?.toolCategory || "",
@@ -612,7 +752,7 @@ import { preview } from "./boot.js";
     const modeChanged = Boolean(nextMode && snapshot.mode && nextMode !== snapshot.mode);
     if (!phaseChanged && !modeChanged) return;
     animateCapsuleWidth(targetCapsule, snapshot.width);
-    if (phaseChanged) triggerPhaseLabelReveal(targetCapsule);
+    if (phaseChanged) triggerPhaseLabelReveal(targetCapsule, snapshot.label);
     const indicator = targetCapsule.querySelector?.(".work-status-indicator");
     if (!indicator?.dataset) return;
     if (modeChanged) {
@@ -632,6 +772,7 @@ import { preview } from "./boot.js";
 
   function syncLiveCapsuleElement(el, nextMsg, { withCaret = false } = {}) {
     if (nextMsg.wait_started_ms) {
+      clearThinkingExcerpt(nextMsg.id);
       cancelCapsuleWidthMorph(el);
       clearLiveCapsuleMeta(el);
       el.classList?.add("is-waiting");
@@ -643,7 +784,7 @@ import { preview } from "./boot.js";
     }
     const wasWaiting = Boolean(el.classList?.contains("is-waiting"));
     el.classList?.remove("is-waiting");
-    const liveState = resolveLiveWorkState(nextMsg);
+    const liveState = resolveLiveWorkState(nextMsg, el);
     const startedAt = activeStart(nextMsg) || "";
     const elapsed = formatElapsedSince(startedAt);
     const indicator = el.querySelector?.(".work-status-indicator");
@@ -676,17 +817,18 @@ import { preview } from "./boot.js";
         indicator.dataset.toolCat = "";
       }
       if (indicator.dataset) indicator.dataset.mode = liveState.mode;
-      if (labelEl.textContent !== liveState.label) labelEl.textContent = liveState.label;
+      const previous = labelEl.textContent;
+      labelEl.textContent = liveState.label;
       applyLiveCapsuleMeta(el, liveState);
       animateCapsuleWidth(el, fromWidth);
-      triggerPhaseLabelReveal(el);
+      triggerPhaseLabelReveal(el, previous);
       return;
     }
 
     const fromWidth = !wasWaiting && el.isConnected && typeof el.getBoundingClientRect === "function"
       ? el.getBoundingClientRect().width
       : 0;
-    el.innerHTML = renderLiveCapsuleInnerHtml(nextMsg, { withCaret });
+    el.innerHTML = renderLiveCapsuleInnerHtml(nextMsg, liveState, withCaret);
     applyLiveCapsuleMeta(el, liveState);
     if (fromWidth > 0) {
       animateCapsuleWidth(el, fromWidth);
@@ -698,9 +840,6 @@ import { preview } from "./boot.js";
     if (message.wait_started_ms) {
       return `<span class="work-trace-label">${escHtml(tr("status.waiting"))}</span>
         <span class="work-trace-caret fold-caret" aria-hidden="true">${CHEVRON_SVG}</span>`;
-    }
-    if (message?.status === "streaming") {
-      return renderLiveCapsuleInnerHtml(message, { withCaret: true });
     }
     return `
       <span class="work-trace-label">${escHtml(formatSettledWorkLabel(message))}</span>
@@ -721,8 +860,15 @@ import { preview } from "./boot.js";
     return row;
   }
 
+  function pruneThinkingExcerpts() {
+    for (const [id, entry] of thinkingExcerpts) {
+      if (!entry.el.isConnected) clearThinkingExcerpt(id);
+    }
+  }
+
   function syncLiveWorkTimers() {
     if (typeof document === "undefined") return;
+    pruneThinkingExcerpts();
     const nodes = document.querySelectorAll(".work-trace-elapsed[data-started-at]");
     if (!nodes.length) {
       if (liveWorkTimerId !== null) {
@@ -733,6 +879,7 @@ import { preview } from "./boot.js";
     }
     if (liveWorkTimerId === null) {
       liveWorkTimerId = setInterval(() => {
+        pruneThinkingExcerpts();
         const active = document.querySelectorAll(".work-trace-elapsed[data-started-at]");
         if (!active.length) {
           clearInterval(liveWorkTimerId);
@@ -802,7 +949,7 @@ import { preview } from "./boot.js";
     const choice = workTraceUserChoice.get(message.id);
     if (choice?.phase === phase) return choice.open;
     if (choice) workTraceUserChoice.delete(message.id);
-    return phase === "working" || (phase === "response" && Boolean(fallbackOpen));
+    return phase === "response" && Boolean(fallbackOpen);
   }
 
   function isProgressOnly(message) {
@@ -868,8 +1015,7 @@ import { preview } from "./boot.js";
     const summary = document.createElement("summary");
     summary.className = "work-trace-summary";
     if (message.status === "streaming" && !message.wait_started_ms) {
-      summary.innerHTML = renderLiveCapsuleInnerHtml(message, { withCaret: true });
-      applyLiveCapsuleMeta(summary, resolveLiveWorkState(message));
+      syncLiveCapsuleElement(summary, message, { withCaret: true });
     } else {
       summary.innerHTML = workTraceSummaryHtml(message);
       if (message.wait_started_ms) summary.classList.add("is-waiting");
@@ -888,6 +1034,7 @@ import { preview } from "./boot.js";
         syncLiveCapsuleElement(summary, nextMsg, { withCaret: true });
         return;
       }
+      clearThinkingExcerpt(nextMsg.id);
       cancelCapsuleWidthMorph(summary);
       clearLiveCapsuleMeta(summary);
       summary.classList.remove("is-waiting");
@@ -1162,6 +1309,7 @@ import { preview } from "./boot.js";
   }
 
 export {
+  extractThinkingExcerptFromText, extractThinkingExcerpt,
   formatWorkDuration, summarizeToolCalls, toolCallsCount, hasWorkTrace, isPublicCommentary, resolveLiveWorkState,
   captureLiveCapsuleSnapshot, animateLiveCapsuleHandoff, buildLiveStatusElement, syncLiveWorkTimers,
   fetchMessageToolCalls, buildActivityElement,

@@ -219,6 +219,9 @@ func TestPromoteChat(t *testing.T) {
 			must(t, err)
 			_, err = f.store.CreateMessage(model.Message{ThreadID: id, Role: "user", Content: "second question", HiddenContext: "private metadata"}, nil)
 			must(t, err)
+			_, err = f.store.CreateMessage(model.Message{ThreadID: id, Role: "assistant", Status: "done", Content: "second reply",
+				WorkTrace: []model.WorkTraceItem{{Kind: "thinking", Text: "hidden analysis"}}}, nil)
+			must(t, err)
 			f.request("POST", base+"/promote", response{"workspace_path": t.TempDir()}, 403)
 			raw := f.request("POST", base+"/promote", payload, 201)
 			result := decodeResponse[model.PromotedChat](t, raw)
@@ -240,12 +243,12 @@ func TestPromoteChat(t *testing.T) {
 			saved, err := f.store.GetLibraryItem(p.ID, n.ID)
 			must(t, err)
 			eq(t, saved.ContentText, n.ContentText)
-			for _, want := range []string{"original question", "public answer", "second question", "test notes.txt"} {
+			for _, want := range []string{"original question", "public answer", "second question", "second reply", "test notes.txt"} {
 				if !strings.Contains(n.ContentText, want) {
 					t.Fatalf("missing %s in transcript: %s", want, n.ContentText)
 				}
 			}
-			for _, bad := range []string{"private draft", "private metadata", "old-session", req.CtxDir, id, base} {
+			for _, bad := range []string{"private draft", "private metadata", "hidden analysis", "old-session", req.CtxDir, id, base} {
 				if strings.Contains(string(raw), bad) {
 					t.Errorf("leaked %s", bad)
 				}

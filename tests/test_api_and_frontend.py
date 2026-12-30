@@ -8228,6 +8228,10 @@ const fnsList = [
   "desiredWorkTraceOpen",
   "isProgressOnly",
   "isPublicCommentary",
+  "extractThinkingExcerptFromText",
+  "extractThinkingExcerpt",
+  "displayedThinkingExcerpt",
+  "clearThinkingExcerpt",
   "formatLiveWorkStatus",
   "formatSettledWorkLabel",
   "summarizeToolGroup",
@@ -8258,13 +8262,14 @@ const fns = mod.exports;
 
 const live = {id: "sample", status: "streaming", content: " \n", work_trace: [{kind: "thinking", text: "Plan"}]};
 const reply = {...live, content: "Answer"};
-assert.equal(fns.desiredWorkTraceOpen(live), true);
+assert.equal(fns.desiredWorkTraceOpen(live), false);
 assert.equal(fns.desiredWorkTraceOpen({...live, wait_started_ms: 1}), false);
 workTraceUserChoice.set(live.id, {phase: "working", open: false});
 assert.equal(fns.desiredWorkTraceOpen(live), false);
 workTraceUserChoice.set(live.id, {phase: "working", open: true});
-assert.equal(fns.desiredWorkTraceOpen(reply), false);
 assert.equal(fns.desiredWorkTraceOpen(live), true);
+assert.equal(fns.desiredWorkTraceOpen(reply), false);
+assert.equal(fns.desiredWorkTraceOpen(live), false);
 assert.equal(fns.desiredWorkTraceOpen(reply), false);
 for (const status of ["done", "error", "interrupted"]) {
   assert.equal(fns.desiredWorkTraceOpen({...live, status}), false);
@@ -8321,6 +8326,52 @@ assert.equal(fns.formatSettledWorkLabel({ status: "interrupted", worked_ms: 4200
 assert.equal(fns.formatSettledWorkLabel({ status: "interrupted", worked_ms: 0 }), "工作过程");
 assert.equal(fns.formatSettledWorkLabel({ status: "error", worked_ms: 18000 }), "失败 · 18 秒");
 assert.equal(fns.formatSettledWorkLabel({ status: "error", worked_ms: 0 }), "失败");
+
+const pure = {...reply, status: "done", worked_ms: 42000};
+assert.equal(fns.formatSettledWorkLabel(pure), "思考了 42 秒");
+assert.equal(fns.formatSettledWorkLabel({...pure, worked_ms: 0}), "思考过程");
+i18n.setLang("en");
+assert.equal(fns.formatSettledWorkLabel(pure), "Thought for 42s");
+assert.equal(fns.formatSettledWorkLabel({...pure, worked_ms: 0}), "Thought");
+for (const extra of [{tool_calls_count: 1}, {status: "interrupted"},
+    ...["tool", "commentary"].map(kind => ({work_trace: [...pure.work_trace, {kind}]}))]) {
+  assert.equal(fns.formatSettledWorkLabel({...pure, ...extra}), "Worked for 42s");
+}
+
+const excerpt = fns.extractThinkingExcerptFromText;
+for (const text of [null, "", "  ", "Plan", "Okay, wait", "嗯，看看", "First, brief."]) {
+  assert.equal(excerpt(text), "");
+}
+assert.equal(excerpt("# First topic\nMore details.\n**Refining Chinese woodworking terminology**\nNext"),
+  "Refining Chinese woodworking terminology");
+assert.equal(excerpt("**Earlier**\n#### **检查连接方式**：\nDetails."), "检查连接方式");
+for (const fence of ["\x60\x60\x60", "~~~"]) {
+  const code = fence + "python\n# Ignore this comment\n**Not a heading**";
+  assert.equal(excerpt(code), "");
+  assert.equal(excerpt("## Real heading\n" + code + "\n" + fence), "Real heading");
+  assert.equal(excerpt(code + "\n" + fence + "\n## Next heading"), "Next heading");
+}
+assert.equal(excerpt("\x60\x60\x60foo\x60\x60\x60\n## Next heading"), "Next heading");
+assert.equal(excerpt("**A** vs **B**"), "");
+assert.equal(excerpt("## Real heading\n**First option** vs **Second option**"), "Real heading");
+assert.equal(excerpt("检查配置文件参数。"), "检查配置文件参数");
+assert.equal(excerpt("检查配置文件的参数。"), "检查配置文件的参数");
+assert.equal(excerpt("检查配置文件中。"), "");
+assert.equal(excerpt("- Compare files\n- Check dates\n> Verify names\n+ Read notes\n* Log\n1. Save."),
+  "Compare files Check dates Verify names Read notes Log Save");
+assert.equal(excerpt("An earlier paragraph.\n\nOkay, let me compare the [two options](https://example.org). Yes!"),
+  "compare the two options");
+assert.equal(excerpt("Wait, check *both* layouts; First, review \x60sample.md\x60 carefully. More"),
+  "review sample.md carefully");
+assert.equal(excerpt("Hmm, Comparing the two layouts, with"), "Comparing the two layouts");
+assert.equal(excerpt("好的，让我先比较两种不同的拼接方式，接着"), "比较两种不同的拼接方式");
+assert.equal(excerpt("先找出两个版本之间的区别。嗯，再检查日期与记录是否一致。对！"), "再检查日期与记录是否一致");
+assert.equal(excerpt("检查".repeat(30)), "检查".repeat(16) + "检…");
+assert.equal(excerpt("Testing ".repeat(12)), "Testing ".repeat(8).trim() + "…");
+assert.equal(fns.extractThinkingExcerpt({thinking: "**Legacy heading**"}), "Legacy heading");
+assert.equal(fns.extractThinkingExcerpt({thinking: "**Legacy heading**", work_trace: [
+  {kind:"thinking",text:"**Original heading**"}, {kind:"thinking",text:"## Latest heading"},
+  {kind:"commentary",text:"## Visible note"}]}), "Latest heading");
 
 // 3. Live status & grouped tool rows (EN + ZH)
 i18n.setLang("en");
@@ -8417,6 +8468,13 @@ console.log("LIVE_WORK_TRACE_LOGIC_OK");
         self.assertEqual(res.returncode, 0, res.stderr + res.stdout)
         self.assertIn("LIVE_WORK_TRACE_LOGIC_OK", res.stdout)
 
+    def test_live_status_indicator_fits_rotating_stars(self) -> None:
+        css = frontend_source("css")
+        for selector in (".work-stars", ".work-status-indicator"):
+            rule = css.split(selector + " {", 1)[1].split("}", 1)[0]
+            self.assertIn("width: 20px;", rule)
+            self.assertIn("height: 20px;", rule)
+
     def test_live_status_capsule_orb_and_motion_contract(self) -> None:
         """Verify shared gooey orb filter, capsule CSS, phase/elapsed separation, quiet waiting, and reduced-motion."""
         html = (APP_ROOT / "static" / "index.html").read_text(encoding="utf-8")
@@ -8442,6 +8500,10 @@ console.log("LIVE_WORK_TRACE_LOGIC_OK");
             "@keyframes workOrbDotB",
             "@keyframes workToolBreathe",
             "@keyframes workLabelReveal",
+            "-webkit-mask-image: var(--reveal)",
+            "mask-image: var(--reveal)",
+            "@keyframes workLabelFade",
+            "@keyframes workPulse",
             "@keyframes msg-bubble-reveal",
             ".coord-dispatch-working-label {",
         ):
@@ -8553,6 +8615,10 @@ const fnsList = [
   "formatElapsedSince",
   "summarizeToolCalls",
   "toolCallsCount",
+  "extractThinkingExcerptFromText",
+  "extractThinkingExcerpt",
+  "displayedThinkingExcerpt",
+  "clearThinkingExcerpt",
   "formatLiveWorkStatus",
   "isWorkReducedMotion",
   "resolveLiveWorkState",
@@ -8587,6 +8653,7 @@ const constsList = [
   "WORK_TOOL_ICONS",
   "WORK_STATUS_KEYS",
   "WORK_ORB_SVG",
+  "thinkingExcerpts",
 ];
 const code = [
   ...constsList.map(extractConstBlock),
@@ -8712,6 +8779,66 @@ function makeCapsuleEl() {
   };
   return el;
 }
+
+const carousel = makeCapsuleEl();
+const show = (text, extra = {}) => fns.syncLiveCapsuleElement(carousel, {
+  id: "carousel", status: "streaming", work_trace: [{kind: "thinking", text}], ...extra,
+});
+show("Okay");
+assert.equal(carousel._labelEl.textContent, "Thinking");
+show("Comparing possible layouts");
+assert.equal(carousel._labelEl.textContent, "Comparing possible layouts");
+show("Comparing possible layouts in the revised document.");
+show("Wait,");
+assert.equal(carousel._labelEl.textContent, "Comparing possible layouts");
+show("## Check the first draft");
+show("## Review the second draft");
+fakeNow += 2599;
+advanceTimers(2599);
+assert.equal(carousel._labelEl.textContent, "Comparing possible layouts");
+fakeNow++;
+advanceTimers(1);
+assert.equal(carousel._labelEl.textContent, "Review the second draft");
+show("## Compare dates");
+show("## Compare dates", {tool_calls: [{name:"read_file", status:"running"}]});
+assert.equal(carousel._labelEl.textContent, "Reading files");
+fakeNow += 3000;
+advanceTimers(3000);
+assert.equal(carousel._labelEl.textContent, "Reading files");
+show("## Compare dates");
+assert.equal(carousel._labelEl.textContent, "Compare dates");
+show("## Next stage");
+carousel.isConnected = false;
+advanceTimers(3000);
+assert.equal(carousel._labelEl.textContent, "Compare dates");
+fakeNow = Date.parse("2026-12-16T10:00:04Z");
+
+const phases = makeCapsuleEl();
+const first = {kind: "thinking", text: "## Review the inputs"};
+const tool = {kind: "tool", tool_id: "read"};
+const second = {kind: "thinking", text: "## Compare the results"};
+function phase(trace, extra = {}) {
+  fns.syncLiveCapsuleElement(phases, {
+    id: "phases", status: "streaming", thinking: first.text, work_trace: trace, ...extra,
+  });
+  return phases._labelEl.textContent;
+}
+const read = status => ({tool_calls: [{id: "read", name: "read_file", status}]});
+assert.equal(phase([first]), "Review the inputs");
+assert.equal(phase([first, tool], read("running")), "Reading files");
+assert.equal(phase([first, tool], read("done")), "Working");
+fakeNow += 200;
+advanceTimers(200);
+assert.equal(phase([first, tool, second], read("done")), "Compare the results");
+assert.equal(phase([second, first]), "Compare the results");
+assert.equal(phase([second, first, {kind: "commentary", text: "A note"}]), "Working");
+fakeNow += 3000;
+advanceTimers(3000);
+assert.equal(phases._labelEl.textContent, "Working");
+assert.equal(phase([]), "Review the inputs");
+assert.equal(phase([first], {content: "Reply started"}), "Working");
+assert.equal(phase([second]), "Compare the results");
+fakeNow = Date.parse("2026-12-16T10:00:04Z");
 
 const el = makeCapsuleEl();
 const startedIso = "2026-12-16T10:00:00Z";

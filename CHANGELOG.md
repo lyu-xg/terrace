@@ -4,6 +4,20 @@ This changelog follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) 
 
 ## [Unreleased]
 
+## [1.5.12] - 2026-12-31
+
+### Added
+
+- **Live thinking excerpt carousel & Chat thinking passthrough**: stream thinking-only `work_trace` events in Chat mode with strict allowlist isolation (never tools or commentary, muted during compaction, recorded `worked_ms`, `PromoteChat` remains content-only), and replace the bordered live thinking pill with a quiet, borderless single-line excerpt row featuring a 3-sparkle orbiting indicator, feathered left-to-right mask reveal (Chrome & Firefox verified, full `prefers-reduced-motion: reduce` support), deterministic Markdown heading and prose excerpt extraction with 2.6s dwell pacing, default-collapsed thinking details during `working`, and `Thought for <duration>` settled labels for thinking-only turns (#226).
+
+### Fixed
+
+- **Inline image budgeting & safe ACP media-limit retry**: add a unified in-memory inline image budgeter (`internal/driver/inline_media.go`) shared across `agy_acp`, `pi`, and `claude` enforcing a 25 MiB Base64 total budget with fair multi-image allocation, stepped quality/dimension downsampling (up to 2048px -> 1024px, JPEG q85 -> q60), pure-Go EXIF orientation (1–8, MM/II), white-background alpha compositing, decompression-bomb pixel/WebP frame checks (50MP / 64MiB) using pure-Go `golang.org/x/image v0.41.0` (no CGo), and filename-only graceful degradation without modifying disk originals. When `agy_acp` synchronously rejects `session/prompt` for inline media limits before any tool activity, permission request, output, or steer, automatically retry once with text alone in the same session (#227).
+
+### Notes
+
+- Zero database migration (SQLite Schema 55 unchanged from `v1.5.0`–`v1.5.11`).
+
 ## [1.5.11] - 2026-12-30
 
 ### Fixed

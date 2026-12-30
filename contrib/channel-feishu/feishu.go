@@ -356,7 +356,7 @@ func (p *feishu) send(ctx context.Context, t target, uuid, text string, post boo
 		kind = "post"
 		// Feishu requires md to occupy its own row. Native inline at tags
 		// use the same syntax as text and stay in the Markdown source.
-		node := map[string]string{"tag": "md", "text": text}
+		node := map[string]string{"tag": "md", "text": escapePostMarkdown(text)}
 		payload = map[string]any{"zh_cn": map[string]any{"content": [][]map[string]string{{node}}}}
 	}
 	content, _ := json.Marshal(payload)

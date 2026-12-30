@@ -43,6 +43,8 @@ The adapter renders native rich-text posts and language-wrapped variants. When m
 
 The default `-reply-format post` sends Markdown in a single `md` element per ordinary Feishu message bubble. Direct messages, groups, quoted replies and topic replies use the same format. No new configuration is required. Use `-reply-format text` for plain text. Turn failure notices always use text. The spool preserves the format of pending segments across restarts, including text queued by older versions.
 
+In posts, the adapter escapes `$` before digits outside code, mentions, URLs and link destinations to prevent Feishu from treating prices as math and breaking bold formatting. Plain text, including fallbacks, keeps the original dollar signs.
+
 By default, the adapter redacts drive-letter paths such as `D:\share\data\app.db` and `C:/logs/app.log` only on Windows. Set `-scrub-windows-paths=true` to redact them on other hosts or `-scrub-windows-paths=false` to preserve them on Windows. This applies to plain text and Markdown link destinations. The adapter always filters `file://`, `thread://`, `~/` and recognized POSIX paths such as `/home/` and `/tmp/`.
 
 Use Feishu's [native mention syntax](https://open.feishu.cn/document/uAjLw4CM/ukTMukTMukTM/im-v1/message/create_json) in the reply, for example `<at user_id="ou_example123">Example</at>`. Both formats accept it. A display name such as `@Example` alone performs no ID lookup.

@@ -340,7 +340,7 @@ type lifecycleCleanup struct {
 	check func()
 }
 
-func (w lifecycleCleanup) CleanupWorktree(_, _, _, _, _ string) model.WorktreeCleanup {
+func (w lifecycleCleanup) CleanupWorktree(_, _, _, _, _ string, _ ...string) model.WorktreeCleanup {
 	w.check()
 	return model.WorktreeCleanup{Removed: true}
 }

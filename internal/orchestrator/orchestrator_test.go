@@ -1242,7 +1242,7 @@ type cleanupWorktrees struct {
 	removed []string
 }
 
-func (w *cleanupWorktrees) CleanupWorktree(_, _, path, _, _ string) model.WorktreeCleanup {
+func (w *cleanupWorktrees) CleanupWorktree(_, _, path, _, _ string, _ ...string) model.WorktreeCleanup {
 	if len(w.removed) != 0 {
 		return model.WorktreeCleanup{Reason: "worktree cleanup failed"}
 	}

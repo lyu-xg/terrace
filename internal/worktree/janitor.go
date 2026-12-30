@@ -4,18 +4,16 @@ import (
 	"archive/tar"
 	"errors"
 	"io"
-	"io/fs"
 	"os"
 	"path/filepath"
 	"slices"
-	"strings"
 
 	"github.com/klauspost/compress/zstd"
 	"github.com/lyu-xg/terrace/internal/model"
 )
 
 func (m *Manager) JanitorCleanup(repo, root, path, branch, base string, plan model.JanitorPlan) model.WorktreeCleanup {
-	return m.cleanupWorktree(repo, root, path, branch, base, false, &plan)
+	return m.cleanupWorktree(repo, root, path, branch, base, false, &plan, plan.CopyPaths)
 }
 
 const maxFile = 512 << 20
@@ -25,98 +23,19 @@ var protected = errors.New("protected")
 var oversized = errors.New("oversized")
 var archiveFailed = errors.New("archive")
 
-func sensitive(name string) bool {
-	name = strings.ToLower(name)
-	switch name {
-	case ".env", ".ssh", ".aws", ".gnupg", ".netrc", ".npmrc", ".pypirc", ".git-credentials", "credentials", "credentials.json", "id_rsa", "id_ed25519", "secrets", "secrets.json":
-		return true
-	}
-	return strings.HasPrefix(name, ".env.") || strings.HasSuffix(name, ".pem") || strings.HasSuffix(name, ".key")
-}
-
-func cacheDir(name string) bool {
-	switch name {
-	case ".venv", "venv", "__pycache__", ".cache", ".pytest_cache", ".ruff_cache", ".mypy_cache", "node_modules", ".venv-cache":
-		return true
-	}
-	return false
-}
-
-type output struct {
-	name           string
-	size, modified int64
-}
-
-// Walk ignored entries explicitly. A nested repository or special file can
-// contain data Git cannot recover, including inside an otherwise disposable cache.
-func inventory(path string) ([]output, error) {
-	names, err := git(path, "ls-files", "--others", "--ignored", "--exclude-standard", "--directory", "-z")
-	if err != nil {
-		return nil, archiveFailed
-	}
-	var files []output
-	var total int64
-	for name := range strings.SplitSeq(names, "\x00") {
-		if name == "" {
-			continue
-		}
-		if !filepath.IsLocal(name) {
-			return nil, protected
-		}
-		var skip string
-		err = filepath.WalkDir(filepath.Join(path, name), func(full string, d fs.DirEntry, err error) error {
-			if err != nil {
-				return archiveFailed
-			}
-			if d.Name() == ".git" || sensitive(d.Name()) {
-				return protected
-			}
-			rel, err := filepath.Rel(path, full)
-			if err != nil {
-				return protected
-			}
-			if skip != "" && !strings.HasPrefix(full, skip+"/") {
-				skip = ""
-			}
-			if d.IsDir() {
-				if skip == "" {
-					_, venv := os.Lstat(filepath.Join(full, "pyvenv.cfg"))
-					_, conda := os.Lstat(filepath.Join(full, "conda-meta"))
-					if cacheDir(d.Name()) || venv == nil || conda == nil {
-						skip = full
-					}
-				}
-				return nil
-			}
-			if skip != "" {
-				return nil
-			}
-			info, err := d.Info()
-			if err != nil || !info.Mode().IsRegular() {
-				return protected
-			}
-			total += info.Size()
-			if info.Size() > maxFile || total > maxArchive || len(files) >= 100000 {
-				return oversized
-			}
-			files = append(files, output{rel, info.Size(), info.ModTime().UnixNano()})
-			return nil
-		})
-		if err != nil {
-			return nil, err
-		}
-	}
-	return files, nil
-}
-
-func prepareArchive(path, tempDir string, plan model.JanitorPlan) error {
-	files, err := inventory(path)
+func prepareArchive(repo, path, tempDir string, plan model.JanitorPlan, base, ref, tip string) error {
+	files, err := inventory(repo, path, plan.CopyPaths, true)
 	if err != nil {
 		return err
 	}
 	dest := plan.Archive
-	if _, err = os.Lstat(dest); !os.IsNotExist(err) {
+	if _, err = os.Lstat(dest); dest == "" || !os.IsNotExist(err) {
 		return archiveFailed
+	}
+	if plan.Bundle != "" {
+		if err := checkBundle(repo, plan.Bundle, base, tip); err != nil {
+			return err
+		}
 	}
 	if plan.DryRun {
 		return nil
@@ -137,31 +56,66 @@ func prepareArchive(path, tempDir string, plan model.JanitorPlan) error {
 	if writeOutputs(tmp, path, files) != nil || tmp.Sync() != nil || tmp.Close() != nil {
 		return archiveFailed
 	}
-	current, err := inventory(path)
+	var bundle string
+	if plan.Bundle != "" {
+		bundle, err = writeBundle(repo, tempDir, base, ref, tip, maxArchive)
+		if err != nil {
+			return err
+		}
+		defer os.Remove(bundle)
+	}
+	current, err := inventory(repo, path, plan.CopyPaths, true)
 	if err != nil || !slices.Equal(files, current) {
 		return errors.New("changed")
 	}
-	// A hard link publishes atomically and never overwrites an earlier archive.
-	if os.Link(tmp.Name(), dest) != nil {
+	if bundle != "" {
+		if err := publishArchive(bundle, plan.Bundle); err != nil {
+			return err
+		}
+	}
+	if err := publishArchive(tmp.Name(), dest); err != nil {
+		if bundle != "" {
+			rollbackArchive(bundle, plan.Bundle)
+		}
+		return err
+	}
+	return nil
+}
+
+// A hard link publishes atomically and never overwrites an earlier archive.
+func publishArchive(tmp, dest string) error {
+	if os.Link(tmp, dest) != nil {
 		return archiveFailed
 	}
-	folder, err := os.Open(dir)
-	if err != nil {
-		return archiveFailed
-	}
-	defer folder.Close()
-	if folder.Sync() != nil {
+	if syncDir(filepath.Dir(dest)) != nil {
+		rollbackArchive(tmp, dest)
 		return archiveFailed
 	}
 	return nil
 }
 
-func writeOutputs(w io.Writer, path string, files []output) error {
-	root, err := os.OpenRoot(path)
+// Undo only our own hard link. A competing archive must survive a failed publish.
+func rollbackArchive(tmp, dest string) {
+	src, err := os.Lstat(tmp)
+	if err != nil {
+		return
+	}
+	if dst, err := os.Lstat(dest); err == nil && os.SameFile(src, dst) {
+		_ = os.Remove(dest)
+		_ = syncDir(filepath.Dir(dest))
+	}
+}
+
+func syncDir(dir string) error {
+	folder, err := os.Open(dir)
 	if err != nil {
 		return err
 	}
-	defer root.Close()
+	defer folder.Close()
+	return folder.Sync()
+}
+
+func writeOutputs(w io.Writer, path string, files []output) error {
 	enc, err := zstd.NewWriter(w, zstd.WithEncoderConcurrency(1))
 	if err != nil {
 		return err
@@ -169,7 +123,7 @@ func writeOutputs(w io.Writer, path string, files []output) error {
 	defer enc.Close()
 	tw := tar.NewWriter(enc)
 	for _, entry := range files {
-		f, err := root.Open(entry.name)
+		f, err := openRegular(path, entry.name)
 		if err != nil {
 			return err
 		}

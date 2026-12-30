@@ -76,6 +76,26 @@ func (d *Database) ListThreads(projectID string) ([]model.Thread, error) {
 	return d.listProjectThreads(projectID, "")
 }
 
+// Repair only the cleanup flag. An old transcript must retain its last
+// activity timestamp, and a concurrent turn or reopen must win the race.
+func (d *Database) MarkMissingWorktreeCleaned(t model.Thread) (bool, error) {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	result, err := d.conn.Exec(`UPDATE threads SET worktree_cleaned=1
+		WHERE id=? AND project_id=? AND role='worker' AND status='resolved'
+		AND workspace_mode='worktree' AND worktree_cleaned=0 AND landing_head=''
+		AND workdir=? AND checkout_path=? AND repo_path=? AND branch_name=? AND updated_at=?
+		AND NOT EXISTS (SELECT 1 FROM detached_turns WHERE thread_id=threads.id)
+		AND NOT EXISTS (SELECT 1 FROM queued_turns WHERE thread_id=threads.id)
+		AND NOT EXISTS (SELECT 1 FROM thread_requests WHERE thread_id=threads.id AND status IN ('pending','answering'))`,
+		t.ID, t.ProjectID, t.Workdir, t.CheckoutPath, t.RepoPath, t.BranchName, t.UpdatedAt)
+	if err != nil {
+		return false, err
+	}
+	n, err := result.RowsAffected()
+	return n == 1, err
+}
+
 func (d *Database) ListCoordinatorThreads(projectID string) ([]model.Thread, error) {
 	return d.listProjectThreads(projectID, " AND role='coordinator'")
 }

@@ -2,10 +2,13 @@ package orchestrator
 
 import (
 	"context"
+	"errors"
+	"os"
 	"path/filepath"
 	"time"
 
 	"github.com/lyu-xg/terrace/internal/model"
+	"github.com/lyu-xg/terrace/internal/worktree"
 )
 
 func janitorReason(t *model.Thread, cutoff time.Time) string {
@@ -21,7 +24,10 @@ func janitorReason(t *model.Thread, cutoff time.Time) string {
 
 // Preview does not reserve a thread or publish events. Real cleanups use the
 // same exclusive reservation as branch landing and never cancel a turn.
-func (o *Orchestrator) Janitor(ctx context.Context, candidate model.Thread, cutoff time.Time, plan model.JanitorPlan) string {
+func (o *Orchestrator) Janitor(ctx context.Context, candidate model.Thread, cutoff, resolvedCutoff time.Time, plan model.JanitorPlan) string {
+	if candidate.Status == "resolved" {
+		cutoff = resolvedCutoff
+	}
 	if reason := janitorReason(&candidate, cutoff); reason != "" {
 		return reason
 	}
@@ -45,25 +51,28 @@ func (o *Orchestrator) Janitor(ctx context.Context, candidate model.Thread, cuto
 			defer release()
 		}
 	}
-	if err != nil || t == nil || p == nil || t.ProjectID != candidate.ProjectID || t.GitDir() != candidate.GitDir() {
+	if err != nil || t == nil || p == nil || t.ProjectID != candidate.ProjectID || t.GitDir() != candidate.GitDir() || t.Status != candidate.Status {
 		return "busy"
 	}
 	if reason := janitorReason(t, cutoff); reason != "" {
 		return reason
 	}
 	o.mu.Lock()
-	state := o.threads[id]
-	busy := o.closed || o.serverOwned[id] || state != nil && (state.active != nil || state.delivered != nil || len(state.steers) > 0 || plan.DryRun && state.settling != nil)
+	busy := o.hygieneBusyLocked(t.ProjectID, id, !plan.DryRun)
 	o.mu.Unlock()
 	queued, err := o.store.PeekNextQueuedTurn(id)
 	if busy || err != nil || queued != nil || ctx.Err() != nil || o.requireThreadRepo(*t) != nil {
 		return "busy"
 	}
+	plan.AllowResolvedLocal = t.Status == "resolved"
+	plan.CopyPaths = p.WorktreeCopyPaths
 	before := plan.BeforeRemove
 	plan.BeforeRemove = func() error {
 		fresh, err := o.store.GetThread(id)
 		queued, queueErr := o.store.PeekNextQueuedTurn(id)
-		if queued != nil || queueErr != nil || ctx.Err() != nil || err != nil || janitorReason(fresh, cutoff) != "" || fresh.UpdatedAt != t.UpdatedAt || before == nil {
+		if queued != nil || queueErr != nil || ctx.Err() != nil || err != nil || before == nil ||
+			janitorReason(fresh, cutoff) != "" || fresh.Status != t.Status ||
+			fresh.GitDir() != t.GitDir() || fresh.UpdatedAt != t.UpdatedAt {
 			return ErrBranchBusy
 		}
 		return before()
@@ -76,6 +85,30 @@ func (o *Orchestrator) Janitor(ctx context.Context, candidate model.Thread, cuto
 		}
 	}
 	return cleanupReason(outcome)
+}
+
+// JanitorMissing repairs only the record. Never invoke removal if a checkout
+// reappears between the disk scan and the exclusive branch reservation.
+func (o *Orchestrator) JanitorMissing(ctx context.Context, candidate model.Thread) (bool, error) {
+	root := o.workerWorktreeRoot(candidate.ProjectID)
+	if root == "" || !validProjectComponent(candidate.ID) || candidate.GitDir() != filepath.Join(root, candidate.ID) {
+		return false, nil
+	}
+	t, p, release, err := o.reserveBranch(ctx, candidate.ID, false, true)
+	if err != nil {
+		return false, ctx.Err()
+	}
+	defer release()
+	if t.Status != "resolved" || t.IsRunning || t.LandingHead != "" || t.ProjectID != candidate.ProjectID ||
+		t.GitDir() != candidate.GitDir() || t.UpdatedAt != candidate.UpdatedAt || !worktree.CheckoutAbsent(threadRepoPath(p, *t), t.GitDir(), t.BranchName) {
+		return false, nil
+	}
+	o.mu.Lock()
+	defer o.mu.Unlock()
+	if _, err := os.Lstat(t.GitDir()); !errors.Is(err, os.ErrNotExist) || o.hygieneBusyLocked(t.ProjectID, t.ID, true) || ctx.Err() != nil {
+		return false, ctx.Err()
+	}
+	return o.store.MarkMissingWorktreeCleaned(*t)
 }
 
 // JanitorOrphan never creates a thread to reserve it. Worker IDs are random

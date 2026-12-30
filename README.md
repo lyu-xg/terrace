@@ -282,7 +282,7 @@ Select a repository when creating a Worker. The Coordinator can pass its ID or n
 
 Managed worktrees live at `<data-dir>/worktrees/<project-id>/<thread-id>`. Set `TERRACE_WORKTREES_DIR` to use another directory. Use storage outside your repositories or a Git-ignored path inside the source checkout. Keep the configured root available for the lifetime of its managed worktrees. Branches use `terrace/<title-slug>-<short-thread-id>` with a numeric suffix when needed. Project worktree preparation runs in the selected repository's checkout.
 
-When resolving a Worker, you can request checkout cleanup. Terrace removes a checkout only when it is clean, contains no ignored files, and its branch is already contained in its recorded base. The resolution reports why a checkout was kept. A worker whose checkout was removed remains available as a transcript.
+When resolving a Worker, you can request checkout cleanup. Terrace removes a clean checkout only after its branch is merged into the recorded base. Immediate cleanup discards [recognized caches and unchanged setup copies](docs/disk.md#worktrees). Other ignored files block removal. The resolution reports why a checkout was kept. A worker whose checkout was removed remains available as a transcript.
 
 ### Database backup
 

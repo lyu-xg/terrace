@@ -201,6 +201,7 @@ type Store interface {
 	CoordinatorForkHead(threadID string) (head string, settled bool, err error)
 	ForkCoordinator(source Thread, title, upTo string, native *ForkSession) (*Thread, int, error)
 	UpdateThread(threadID string, patch ThreadPatch) (*Thread, error)
+	MarkMissingWorktreeCleaned(t Thread) (bool, error)
 	RecordTurnUsage(threadID, messageID, driver string, data map[string]any) (map[string]any, error)
 	IncrementUnread(threadID string) error
 	MarkThreadRead(threadID string, messageID *string, force bool) (*Thread, error)
@@ -305,7 +306,7 @@ type WorktreeOps interface {
 	GetDiffSummary(workdir, baseBranch string, opts DiffOptions) DiffSummary
 	GetDiffStat(workdir, baseBranch string) DiffStat
 	CommitWorktree(workdir, message string) GitActionResult
-	CleanupWorktree(baseRepo, worktreesRoot, worktreeDir, branchName, baseBranch string) WorktreeCleanup
+	CleanupWorktree(baseRepo, worktreesRoot, worktreeDir, branchName, baseBranch string, copyPaths ...string) WorktreeCleanup
 	JanitorCleanup(baseRepo, root, path, branch, base string, plan JanitorPlan) WorktreeCleanup
 	DiscardUnpublishedWorktree(baseRepo, worktreesRoot, worktreeDir, branchName, baseBranch string) error
 }

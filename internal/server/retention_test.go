@@ -367,11 +367,11 @@ func TestRetentionScheduleAndLegacySettings(t *testing.T) {
 		must(t, os.WriteFile(filepath.Join(c.DataDir, "janitor.json"), []byte(legacy), 0600))
 	}, "")
 	p := f.s.disk.policy
-	if p.Idle != 10 || p.TempEnabled || p.RotateEnabled || p.CompactEnabled || p.CompactDays != 7 || p.KeepPre != 3 || p.KeepDaily != 7 || p.KeepWeekly != 4 {
+	if p.Idle != 10 || p.ResolvedIdleHours != 24 || p.TempEnabled || p.RotateEnabled || p.CompactEnabled || p.CompactDays != 7 || p.KeepPre != 3 || p.KeepDaily != 7 || p.KeepWeekly != 4 {
 		t.Fatal(p)
 	}
 	auth := map[string]string{"X-SSO-User": "Fixture", "X-SSO-Sub": "sso:fixture", "Origin": "https://test.example"}
-	for _, invalid := range []string{`"compact_after_days":0`, `"compact_after_days":3651`, `"backup_keep_daily":-1`} {
+	for _, invalid := range []string{`"resolved_idle_hours":-1`, `"resolved_idle_hours":8761`, `"compact_after_days":0`, `"compact_after_days":3651`, `"backup_keep_daily":-1`} {
 		f.raw("POST", "/api/disk", strings.NewReader(`{"mode":"settings","policy":`+strings.TrimSuffix(legacy, "}")+","+invalid+"}}"), auth, 400)
 	}
 	_, thread, err := f.store.CreateProject(model.Project{Name: "Example", WorkspacePath: t.TempDir()})

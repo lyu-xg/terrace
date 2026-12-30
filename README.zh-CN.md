@@ -213,7 +213,7 @@ Terrace 默认将 SQLite 数据库、Memory、Library、上传文件与 worktree
 
 托管 worktree 存放在 `<data-dir>/worktrees/<project-id>/<thread-id>`，可通过 `TERRACE_WORKTREES_DIR` 改到其他目录。请将其放在代码仓库之外，或放在源仓库中已加入 `.gitignore` 的路径下，并在托管 worktree 的整个生命周期内保持该根目录可用。分支命名规则为 `terrace/<title-slug>-<short-thread-id>`，冲突时自动追加数字后缀。项目级 worktree 初始化钩子会在所选仓库的检出目录中执行。
 
-结束（Resolve）Worker 时，可以请求清理其检出目录。Terrace 仅在工作区干净、不含被忽略文件（ignored files），且分支已并入记录的基准分支时才会删除目录；若保留目录，结果中会说明保留原因。检出目录被移除后，该 Worker 的完整对话记录仍会保留。
+结束（Resolve）Worker 时，可以请求清理其检出目录。Terrace 仅在工作区干净且分支已并入记录的基准分支时才会删除目录。即时清理会丢弃[可识别的缓存和未修改的初始化副本](docs/disk.md#worktrees)。其他被 Git 忽略的文件会阻止清理，结果中会说明保留原因。检出目录被移除后，该 Worker 的完整对话记录仍会保留。
 
 ### 数据库备份
 

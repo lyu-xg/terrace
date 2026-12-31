@@ -2130,6 +2130,84 @@ class GoChromeThreadsAndHandoffsTest(go_chrome_harness.GoChromeTest):
         await self.visible("#sidebar-backdrop.open")
         await self.assert_swipe_layout(390, 844)
 
+    async def test_ipad_portrait_sidebar_swipe(self):
+        await self.check_ipad_sidebar_swipe(820, 1180)
+
+    async def test_ipad_landscape_sidebar_swipe(self):
+        await self.check_ipad_sidebar_swipe(1180, 820)
+
+    async def check_ipad_sidebar_swipe(self, width, height):
+        project = self.new_project("Release planning")
+        cid = project["coordinator"]["id"]
+        wid = self.api(f"/api/projects/{project['project']['id']}/threads", "POST", {
+            "title": "Review draft", "workspace_mode": "shared", "auto_start": False,
+        })["thread"]["id"]
+        split = width >= 1024
+        content = "The release checklist is ready for review.\n\n```sh\n" + "echo " + "release " * 30 + "\n```"
+        with closing(sqlite3.connect(self.data / "projects.db")) as db, db:
+            db.executemany(
+                "INSERT INTO messages(id, thread_id, role, author_label, content, tool_calls_json, status, created_at) "
+                "VALUES (?, ?, 'assistant', 'Assistant', ?, '[]', 'done', CURRENT_TIMESTAMP)",
+                [("coord_msg", cid, content), ("worker_msg", wid, "Review complete.")],
+            )
+        await self.open(width, height, mobile=True, thread=wid if split else cid)
+        block = "#coordinator-pane [data-message-id=coord_msg] .md-block"
+        await self.visible(block)
+        collapsed = "document.documentElement.dataset.sidebarCollapsed === '1'"
+        no_reply = "!q('#composer-reply-bar').checkVisibility()"
+
+        async def drag(selector, dx, hint=None, *, reply=False):
+            x, y = await self.point_inside(selector)
+            await self.touch("Start", (x, y))
+            await self.touch("Move", (x + dx // 2, y))
+            await self.touch("Move", (x + dx, y))
+            if hint:
+                direction = "left" if dx < 0 else "right"
+                await self.wait(f"q('#swipe-hint[data-edge=left][data-direction={direction}]')?.checkVisibility() && "
+                                f"q('#swipe-hint-label').textContent === '{hint}'")
+            else:
+                self.assertFalse(await self.cdp.eval_js("document.querySelector('#swipe-hint').checkVisibility()"))
+            if reply:
+                await self.wait("q('#block-swipe-indicator[data-ready=true]')?.checkVisibility()")
+            await self.touch("End")
+
+        if split:
+            await drag("#conversation-splitter", -100)
+            await self.wait(f"!({collapsed})")
+            await drag("#worker-pane .md-block", -100)
+            await self.wait(f"!({collapsed})")
+        await drag(block, -100, "Close")
+        await self.wait(f"{collapsed} && {no_reply} && localStorage.getItem('terrace_sidebar_collapsed') === '1' && "
+                        "q('#btn-expand-sidebar').getAttribute('aria-expanded') === 'false'")
+        if split:
+            await drag("#worker-pane .md-block", 100)
+            await self.wait(collapsed)
+            await drag("#worker-pane .md-block", -100, reply=True)
+            await self.wait(f"{no_reply} && q('#worker-pane .composer-reply-excerpt')?.innerText.includes('Review complete')")
+            await self.click("#worker-pane .composer-reply-cancel", touch=True)
+            await self.wait("!q('#worker-pane .composer-reply-bar').checkVisibility()")
+        await drag(block, -100, reply=True)
+        await self.wait("q('#composer-reply-bar').checkVisibility() && "
+                        "q('#composer-reply-bar .composer-reply-excerpt').textContent.includes('release checklist')")
+        await self.click("#composer-reply-bar .composer-reply-cancel", touch=True)
+        await self.wait(no_reply)
+        await drag(block, 100, "Menu")
+        await self.wait(f"!({collapsed}) && localStorage.getItem('terrace_sidebar_collapsed') === '0'")
+        await drag("#sidebar", -100, "Close")
+        await self.wait(collapsed)
+        await self.assert_swipe_layout(width, height)
+        if not split:
+            await self.click("#btn-toggle-notes", touch=True)
+            await self.wait("q('#app').classList.contains('is-notes-single')")
+            await drag("#notes-pane-title", 100, "Back to chat")
+            await self.wait(f"{collapsed} && !q('#app').classList.contains('is-notes-single')")
+            await drag(block, 100, "Menu")
+            await self.wait(f"!({collapsed})")
+            await self.cdp.eval_js("document.querySelector('#coordinator-pane pre code').style.whiteSpace = 'pre'")
+            await self.wait("q('#coordinator-pane pre').scrollWidth > q('#coordinator-pane pre').clientWidth + 2")
+            await drag("#coordinator-pane pre", -100)
+            await self.wait(f"!({collapsed}) && {no_reply} && q('#coordinator-pane pre').scrollLeft > 0")
+
     async def test_ipad_swipe_right_drawer_and_scrollable_diff(self):
         self.api("/api/fs/workspaces", "POST", {"path": "swipe-diff", "init_git": True})
         workspace = self.scan / "swipe-diff"

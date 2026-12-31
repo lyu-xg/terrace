@@ -76,6 +76,30 @@ func reviewFixture(t *testing.T, check string) (*fixture, projectResult, model.T
 	return f, p, worker
 }
 
+func TestExecPolicyWorkerSetupAndMCPCheck(t *testing.T) {
+	t.Setenv("FAKE_SECRET_TOKEN", "private")
+	t.Setenv("ALLOWED_PROXY", "expected")
+	probe := `test -z "${FAKE_SECRET_TOKEN+x}" && test "$ALLOWED_PROXY" = expected && test "$TERRACE_WORKTREE_DIR" = "$PWD"`
+	f, p, existing := reviewFixture(t, probe)
+	_, err := f.store.CreateChannelBinding(model.ChannelBinding{
+		ProjectID: p.Project.ID, ThreadID: p.Coordinator.ID, AdapterID: "test", ConversationID: "test", ConversationKind: "direct",
+		ExecPolicy: &model.ExecutionPolicy{EnvMode: "allowlist", EnvAllowlist: []string{"ALLOWED_PROXY"}},
+	}, true)
+	must(t, err)
+	setup := probe + ` && printf ok > "$TERRACE_SOURCE_DIR/.git/setup-result"`
+	_, err = f.store.UpdateProject(p.Project.ID, model.ProjectPatch{WorktreeSetupCmd: &setup})
+	must(t, err)
+	_, err = f.s.orch.SpawnWorker(t.Context(), p.Project.ID, "Bound", "", "worktree", "codex", nil, p.Coordinator.ID, false, orchestrator.WorkerPlacement{})
+	must(t, err)
+	result, err := os.ReadFile(filepath.Join(p.Project.WorkspacePath, ".git", "setup-result"))
+	must(t, err)
+	eq(t, string(result), "ok")
+	head := reviewCommit(t, existing.GitDir(), "worker.txt", "reviewed change\n")
+	checked := decodeWorkerTool[struct{ Check model.ThreadCheck }](t,
+		f.workerTool(p, existing, "run_worker_check", response{"expected_head": head}))
+	eq(t, checked.Check.Status, "passed")
+}
+
 func TestReviewCheckBindingAndLandingRefusals(t *testing.T) {
 	f, p, worker := reviewFixture(t, "test -e pass && printf 'check output'")
 	path := "/api/threads/" + worker.ID
@@ -194,7 +218,7 @@ func TestReviewCheckBindingAndLandingRefusals(t *testing.T) {
 	_, err := f.store.UpdateProject(p.Project.ID, model.ProjectPatch{WorktreeCopyPaths: &copies})
 	must(t, err)
 	must(t, os.WriteFile(filepath.Join(repo, ".env"), []byte("fixture"), 0600))
-	must(t, f.wm.PrepareWorktree(repo, worker.Workdir, worker.BranchName, copies, ""))
+	must(t, f.wm.PrepareWorktree(repo, worker.Workdir, worker.BranchName, copies, "", nil))
 	eq(t, f.branchReview(path).Cleanup, true)
 	must(t, os.WriteFile(filepath.Join(worker.Workdir, ".env"), []byte("changed"), 0600))
 	eq(t, f.branchReview(path).CleanupBlocker, "cleanup_files")

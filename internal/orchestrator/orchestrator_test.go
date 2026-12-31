@@ -99,6 +99,10 @@ func (s *memoryStore) FinishPendingRequest(threadID, requestID, status, nextThre
 	return &thread, nil
 }
 
+func (s *memoryStore) ChannelExecutionPolicy(string, string, string, ...string) (*model.ExecutionPolicy, error) {
+	return nil, nil
+}
+
 func (s *memoryStore) GetProject(id string) (*model.Project, error) {
 	if s.project.ID != id {
 		return nil, nil

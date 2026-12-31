@@ -241,6 +241,7 @@ func (d *Database) migrate() error {
 			{projectTasksVersion, migrateProjectTasks},
 			{projectSchedulesVersion, migrateProjectSchedules},
 			{chatVersion, migrateChat},
+			{execPolicyVersion, migrateExecPolicy},
 		}
 		if err := validateMigrations(migrations); err != nil {
 			return struct{}{}, err

@@ -13,6 +13,7 @@ import (
 	"syscall"
 	"time"
 
+	"github.com/lyu-xg/terrace/internal/model"
 	"golang.org/x/sys/unix"
 )
 
@@ -51,7 +52,10 @@ func ValidCopyPath(path string) bool {
 
 // PrepareWorktree copies the explicitly configured ignored files before running
 // the optional setup command. The caller owns rollback if preparation fails.
-func (m *Manager) PrepareWorktree(sourceDir, worktreeDir, branch string, copyPaths []string, setupCommand string) error {
+func (m *Manager) PrepareWorktree(sourceDir, worktreeDir, branch string, copyPaths []string, setupCommand string, policy *model.ExecutionPolicy) error {
+	if err := policy.Validate(); err != nil {
+		return err
+	}
 	if len(copyPaths) != 0 {
 		if err := copyWorktreeFiles(sourceDir, worktreeDir, copyPaths); err != nil {
 			return err
@@ -60,7 +64,7 @@ func (m *Manager) PrepareWorktree(sourceDir, worktreeDir, branch string, copyPat
 	if strings.TrimSpace(setupCommand) == "" {
 		return nil
 	}
-	if err := runSetupCommand(sourceDir, worktreeDir, branch, setupCommand, setupTimeout); err != nil {
+	if err := runSetupCommand(sourceDir, worktreeDir, branch, setupCommand, setupTimeout, policy); err != nil {
 		return &PreparationError{Step: "setup", Err: err}
 	}
 	return nil
@@ -191,12 +195,12 @@ func copyWithoutReplacing(dirFD int, name string, source *os.File) error {
 	return err
 }
 
-func runSetupCommand(sourceDir, worktreeDir, branch, command string, timeout time.Duration) error {
+func runSetupCommand(sourceDir, worktreeDir, branch, command string, timeout time.Duration, policy *model.ExecutionPolicy) error {
 	ctx, cancel := context.WithTimeout(context.Background(), timeout)
 	defer cancel()
 	cmd := exec.Command("/bin/sh", "-c", command)
 	cmd.Dir = worktreeDir
-	cmd.Env = append(cmd.Environ(),
+	cmd.Env = policy.Environment(cmd.Environ(),
 		"TERRACE_SOURCE_DIR="+sourceDir,
 		"TERRACE_WORKTREE_DIR="+worktreeDir,
 		"TERRACE_BRANCH="+branch,

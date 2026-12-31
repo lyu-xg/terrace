@@ -11,7 +11,7 @@ import (
 )
 
 type worktreePreparer interface {
-	PrepareWorktree(sourceDir, worktreeDir, branch string, paths []string, command string) error
+	PrepareWorktree(sourceDir, worktreeDir, branch string, paths []string, command string, policy *model.ExecutionPolicy) error
 }
 
 type WorkerPlacement struct {

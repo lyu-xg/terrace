@@ -18,17 +18,25 @@ func encodeOrigin(o *model.ChannelOrigin) string {
 }
 func readChannelOrigin(raw string, o **model.ChannelOrigin) error { return decodeJSON(raw, o, nil) }
 
-const bindingColumns = `id,project_id,adapter_id,conversation_id,conversation_kind,conversation_title,last_seen,coalesce(thread_id,''),topic_mode,running_mode,owner_ids_json,disabled_at,
+const bindingColumns = `id,project_id,adapter_id,conversation_id,conversation_kind,conversation_title,last_seen,coalesce(thread_id,''),topic_mode,running_mode,owner_ids_json,disabled_at,exec_policy_json,
  (SELECT count(*) FROM channel_outbox WHERE binding_id=channel_bindings.id AND status='dead')`
 
 func scanBinding(s scanner) (model.ChannelBinding, error) {
 	var b model.ChannelBinding
-	var owners string
-	err := s.Scan(&b.ID, &b.ProjectID, &b.AdapterID, &b.ConversationID, &b.ConversationKind, &b.ConversationTitle, &b.LastSeen, &b.ThreadID, &b.TopicMode, &b.RunningMode, &owners, &b.DisabledAt, &b.DeadItems)
+	var owners, policy string
+	err := s.Scan(&b.ID, &b.ProjectID, &b.AdapterID, &b.ConversationID, &b.ConversationKind, &b.ConversationTitle, &b.LastSeen, &b.ThreadID, &b.TopicMode, &b.RunningMode, &owners, &b.DisabledAt, &policy, &b.DeadItems)
 	if err == nil {
 		err = decodeJSON(owners, &b.OwnerIDs, []string{})
 	}
+	if err == nil {
+		b.ExecPolicy, err = decodeExecPolicy(policy)
+	}
 	return b, err
+}
+func (d *Database) GetChannelBinding(project, id string) (*model.ChannelBinding, error) {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	return one(d.conn.QueryRow("SELECT "+bindingColumns+" FROM channel_bindings WHERE project_id=? AND id=?", project, id), scanBinding)
 }
 func (d *Database) ListChannelBindings(project, adapter string) ([]model.ChannelBinding, error) {
 	d.mu.Lock()
@@ -137,12 +145,17 @@ func createChannelBinding(tx *sql.Tx, b model.ChannelBinding, reset bool) (*mode
 	b.ID = newID("bind")
 	b.DisabledAt = ""
 	b.DeadItems = 0
+	policy, normalized, err := encodeExecPolicy(b.ExecPolicy)
+	if err != nil {
+		return nil, false, err
+	}
+	b.ExecPolicy = normalized
 	owners, _ := json.Marshal(b.OwnerIDs)
 	ts := now()
-	err = tx.QueryRow(`INSERT INTO channel_bindings(id,project_id,adapter_id,conversation_id,conversation_kind,thread_id,topic_mode,running_mode,owner_ids_json,created_at,updated_at,conversation_title,last_seen)
- SELECT ?,?,?,?,?,?,?,?,?,?,?,coalesce(d.title,''),coalesce(d.last_seen,'') FROM (SELECT 1)
+	err = tx.QueryRow(`INSERT INTO channel_bindings(id,project_id,adapter_id,conversation_id,conversation_kind,thread_id,topic_mode,running_mode,owner_ids_json,exec_policy_json,created_at,updated_at,conversation_title,last_seen)
+ SELECT ?,?,?,?,?,?,?,?,?,?,?,?,coalesce(d.title,''),coalesce(d.last_seen,'') FROM (SELECT 1)
  LEFT JOIN channel_discoveries d ON d.adapter_id=? AND d.conversation_id=? AND d.last_seen>?
- RETURNING conversation_title,last_seen`, b.ID, b.ProjectID, b.AdapterID, b.ConversationID, b.ConversationKind, t.ID, b.TopicMode, b.RunningMode, string(owners), ts, ts, b.AdapterID, b.ConversationID, discoveryCutoff()).Scan(&b.ConversationTitle, &b.LastSeen)
+ RETURNING conversation_title,last_seen`, b.ID, b.ProjectID, b.AdapterID, b.ConversationID, b.ConversationKind, t.ID, b.TopicMode, b.RunningMode, string(owners), policy, ts, ts, b.AdapterID, b.ConversationID, discoveryCutoff()).Scan(&b.ConversationTitle, &b.LastSeen)
 	if err == nil {
 		err = allocateBindingHandles(tx, &b.ID)
 	}
@@ -151,7 +164,7 @@ func createChannelBinding(tx *sql.Tx, b model.ChannelBinding, reset bool) (*mode
 	}
 	return &b, resetNeeded, err
 }
-func (d *Database) ConfigureChannelBinding(project, id string, topic, running *string, owners *[]string, disable bool) error {
+func (d *Database) ConfigureChannelBinding(project, id string, topic, running *string, owners *[]string, disable bool, policy ...*model.ExecutionPolicy) error {
 	d.mu.Lock()
 	defer d.mu.Unlock()
 	_, err := transaction(d.conn, func(tx *sql.Tx) (bool, error) {
@@ -178,8 +191,18 @@ func (d *Database) ConfigureChannelBinding(project, id string, topic, running *s
 		if owners != nil {
 			b.OwnerIDs = nonNil(*owners)
 		}
+		if len(policy) > 1 {
+			return false, model.ErrChannelInput
+		}
+		if len(policy) > 0 && policy[0] != nil {
+			b.ExecPolicy = policy[0]
+		}
+		encoded, _, err := encodeExecPolicy(b.ExecPolicy)
+		if err != nil {
+			return false, err
+		}
 		raw, _ := json.Marshal(b.OwnerIDs)
-		_, err = tx.Exec("UPDATE channel_bindings SET topic_mode=?,running_mode=?,owner_ids_json=?,updated_at=? WHERE id=?", b.TopicMode, b.RunningMode, string(raw), now(), id)
+		_, err = tx.Exec("UPDATE channel_bindings SET topic_mode=?,running_mode=?,owner_ids_json=?,exec_policy_json=?,updated_at=? WHERE id=?", b.TopicMode, b.RunningMode, string(raw), encoded, now(), id)
 		return true, err
 	})
 	return err

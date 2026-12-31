@@ -130,8 +130,13 @@ func (o *Orchestrator) distill(ctx context.Context, t model.Thread, focus string
 	if err != nil || driver == nil {
 		return "", ErrDriverUnavailable
 	}
+	policy, err := o.threadExecutionPolicy(t)
+	if err != nil {
+		return "", err
+	}
 	req := model.TurnRequest{
-		Compact: true, ReadOnly: true, ProjectID: t.ProjectID, ThreadID: t.ID, Role: t.Role,
+		ExecPolicy: policy,
+		Compact:    true, ReadOnly: true, ProjectID: t.ProjectID, ThreadID: t.ID, Role: t.Role,
 		Workdir: t.Workdir, Model: modelName, Effort: effort, RemoteSessionID: t.RemoteSessionID,
 		Prompt: distillPrompt, SystemContext: "Summarize only. No tools or actions are permitted.",
 	}

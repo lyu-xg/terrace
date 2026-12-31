@@ -1103,3 +1103,40 @@ wait "$child"`, 1)
 		t.Fatal("missing offline trip")
 	}
 }
+
+func TestExecPolicyDetachedRestart(t *testing.T) {
+	f := newDetachedFixture(t, terraceTestBinary(t))
+	f.env = append(f.env, "FAKE_SECRET_TOKEN=topsecret", "ALLOWED_PROXY=http://127.0.0.1:9999")
+	script := strings.Replace(streamCLI, "printf '%s\\n' \"$$\"", `printf '%s\n' "${FAKE_SECRET_TOKEN-unset}" "$ALLOWED_PROXY" "$STATIC_ENV" > probe
+printf '%s\n' "$$"`, 1)
+	f.check(os.WriteFile(filepath.Join(f.root, "agy"), []byte(script), 0700))
+	var path string
+	f.withDB(func(d *db.Database) {
+		_, c, err := d.CreateProject(model.Project{Name: "Policy", WorkspacePath: f.workspace, CoordinatorDriver: "agy", ExecPolicy: &model.ExecutionPolicy{EnvMode: "allowlist", EnvAllowlist: []string{"ALLOWED_PROXY"}, EnvSet: map[string]string{"STATIC_ENV": "explicit"}, Unrestricted: new(false)}})
+		f.check(err)
+		path = "/api/threads/" + c.ID
+	})
+	f.start("--unrestricted-agents")
+	f.api("POST", path+"/messages", map[string]string{"content": "Begin fixture turn"}, nil)
+	first := f.streamingAgy(path)
+	record := f.record()
+	if f.readWorkspace("probe") != "unset\nhttp://127.0.0.1:9999\nexplicit\n" {
+		t.Fatal("unexpected detached process environment")
+	}
+	var state struct {
+		ExecPolicy *model.ExecutionPolicy `json:"exec_policy"`
+		Restricted bool
+	}
+	f.check(json.Unmarshal([]byte(record.State), &state))
+	if !state.Restricted || !state.ExecPolicy.RestrictsExecution() {
+		t.Fatal("missing detached policy")
+	}
+	f.stop(syscall.SIGTERM)
+	f.start("--unrestricted-agents")
+	if got := f.streamingAgy(path); got.ID != first.ID {
+		t.Fatal("lost detached turn")
+	}
+	f.checkHub(record.Token)
+	f.touch("release")
+	f.complete(path, "done")
+}

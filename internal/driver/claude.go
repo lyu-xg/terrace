@@ -53,6 +53,9 @@ func (d *claudeDriver) SteerActiveTurn(ctx context.Context, threadID, prompt str
 }
 
 func (d *claudeDriver) RunTurn(ctx context.Context, req model.TurnRequest, emit func(model.DriverEvent)) error {
+	if err := applyExecutionPolicy(&req); err != nil {
+		return err
+	}
 	if err := ctx.Err(); err != nil {
 		return err
 	}
@@ -150,6 +153,8 @@ func (d *claudeDriver) RunTurn(ctx context.Context, req model.TurnRequest, emit 
 	cmd := exec.Command(d.bin, args...)
 	if req.Role == "chat" {
 		cmd.Env = chatEnv(req, "claude")
+	} else {
+		cmd.Env = driverExecEnv(req)
 	}
 	cmd.Dir, cmd.Stdin = req.Workdir, input
 	var initialWrite <-chan error

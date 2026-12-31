@@ -154,6 +154,7 @@ func (d agyDriver) runACP(ctx context.Context, req model.TurnRequest, bridge mcp
 		args = append(args, "--dangerously-skip-permissions")
 	}
 	cmd := exec.Command(d.bin, args...)
+	cmd.Env = driverExecEnv(req)
 	cmd.Dir, cmd.Stdin = req.Workdir, input
 	// ACP registers project_hub directly. Remove any previous CLI plugin
 	// before agy can discover a second bridge with stale credentials.

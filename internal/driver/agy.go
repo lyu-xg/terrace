@@ -35,6 +35,9 @@ func (d agyDriver) PrepareTurn(req *model.TurnRequest) {
 }
 
 func (d agyDriver) RunTurn(ctx context.Context, req model.TurnRequest, emit func(model.DriverEvent)) error {
+	if err := applyExecutionPolicy(&req); err != nil {
+		return err
+	}
 	if req.ExternalReadOnly {
 		return errors.New("agy cannot enforce read-only federation turns")
 	}
@@ -159,6 +162,9 @@ func (d agyDriver) runWorkspaceCLI(ctx context.Context, req model.TurnRequest, b
 	}
 
 	args := []string{"-p", req.Instruction(), "--output-format", "stream-json"}
+	if req.ExecPolicy.ConfiguresEnv() {
+		args = append(args, "--no-server")
+	}
 	args = appendModel(args, "--model", resolvedModel)
 	if d.validEffort(resolvedModel, resolvedEffort) {
 		args = append(args, "--effort", resolvedEffort)
@@ -211,6 +217,8 @@ func (d agyDriver) runAttempt(ctx context.Context, req model.TurnRequest, args [
 			return err
 		}
 		cmd.Stdin = &input
+	} else {
+		cmd.Env = driverExecEnv(req)
 	}
 	cmd.Dir = req.Workdir
 	result, err := runCLI(ctx, cmd, req.StartProcessGroup, req.OnProcess, nil, &cliTerminal{stream: &stream.turnStream, grace: d.terminalGrace}, func(event object) {

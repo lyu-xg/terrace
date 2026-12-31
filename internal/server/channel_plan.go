@@ -65,10 +65,12 @@ func (s *Server) bindingRoutes(mux *http.ServeMux, web bool) {
 	route(mux, "POST /api/channels/outbound/record", wrap(s.outboundAPI(false), !s.auth.requireSSO))
 	route(mux, "GET /api/channel-bindings", wrap(s.localChannelAPI, true))
 	route(mux, "POST /api/channel-bindings/apply", wrap(s.localChannelAPI, true))
-	route(mux, "GET /api/projects/{project_id}/channel-bindings", wrap(s.bindingAPI, false))
-	route(mux, "POST /api/projects/{project_id}/channel-bindings", wrap(s.bindingAPI, false))
-	route(mux, "PATCH /api/projects/{project_id}/channel-bindings/{binding_id}", wrap(s.bindingAPI, false))
-	route(mux, "DELETE /api/projects/{project_id}/channel-bindings/{binding_id}", wrap(s.bindingAPI, false))
+	// The dedicated operator listener authenticates root via Unix peer credentials.
+	bindings := func(w http.ResponseWriter, r *http.Request) (any, error) { return s.bindingAPI(w, r, !web) }
+	route(mux, "GET /api/projects/{project_id}/channel-bindings", wrap(bindings, false))
+	route(mux, "POST /api/projects/{project_id}/channel-bindings", wrap(bindings, false))
+	route(mux, "PATCH /api/projects/{project_id}/channel-bindings/{binding_id}", wrap(bindings, false))
+	route(mux, "DELETE /api/projects/{project_id}/channel-bindings/{binding_id}", wrap(bindings, false))
 }
 
 func (s *Server) OperatorHandler() http.Handler {

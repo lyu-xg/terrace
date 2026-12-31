@@ -353,7 +353,7 @@ func (o *Orchestrator) dispatchWorkerTool(ctx context.Context, actor mcp.Identit
 		if !reviewHeadID.MatchString(head) {
 			return nil, errors.New("expected_head must be a full Git commit ID")
 		}
-		check, err := o.RunReviewCheck(ctx, thread.ID, head)
+		check, err := o.reviewCheck(ctx, thread.ID, head, "", "", actor.ThreadID)
 		return map[string]any{"check": check}, err
 	case "land_worker_thread":
 		return o.landWorkerTool(ctx, actor.ThreadID, thread.ID, args)
@@ -1435,7 +1435,11 @@ func (o *Orchestrator) SpawnWorker(ctx context.Context, projectID, title, brief,
 		worker.BaseSHA = sha
 		worker.Workdir, worker.CheckoutPath, worker.BranchName, worker.BaseBranch = workdir, workdir, branch, base
 		if prepare, ok := o.worktrees.(worktreePreparer); ok && worker.BridgeID == "" {
-			if err := prepare.PrepareWorktree(repo.Path, workdir, branch, project.WorktreeCopyPaths, project.WorktreeSetupCmd); err != nil {
+			policy, err := o.worktreeExecutionPolicy(*worker, parentThreadID)
+			if err == nil {
+				err = prepare.PrepareWorktree(repo.Path, workdir, branch, project.WorktreeCopyPaths, project.WorktreeSetupCmd, policy)
+			}
+			if err != nil {
 				return nil, o.failedWorktree(repo.Path, worktreesRoot, workdir, branch, base, err)
 			}
 		}

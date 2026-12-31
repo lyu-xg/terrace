@@ -201,6 +201,7 @@ type turnInput struct {
 }
 
 type activeTurn struct {
+	execPolicy *model.ExecutionPolicy
 	// While replaying an offline local spool, the supervisor owns deadlines.
 	catchingUp        bool
 	guard             model.GuardState

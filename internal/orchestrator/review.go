@@ -355,9 +355,9 @@ func (o *Orchestrator) CommitBranch(ctx context.Context, id, message string) (mo
 }
 
 func (o *Orchestrator) RunReviewCheck(ctx context.Context, id, expectedHead string) (*model.ThreadCheck, error) {
-	return o.reviewCheck(ctx, id, expectedHead, "", "")
+	return o.reviewCheck(ctx, id, expectedHead, "", "", "")
 }
-func (o *Orchestrator) reviewCheck(ctx context.Context, id, expectedHead, requiredDigest, attemptID string) (*model.ThreadCheck, error) {
+func (o *Orchestrator) reviewCheck(ctx context.Context, id, expectedHead, requiredDigest, attemptID, actor string) (*model.ThreadCheck, error) {
 	t, p, release, err := o.reserveBranch(ctx, id, true, false)
 	if err != nil {
 		return nil, err
@@ -384,16 +384,20 @@ func (o *Orchestrator) reviewCheck(ctx context.Context, id, expectedHead, requir
 			return nil, ErrCheckConfiguration
 		}
 	}
-	return o.runReviewCheck(ctx, t, p.CheckCmd, s.HeadSHA, attemptID)
+	return o.runReviewCheck(ctx, t, p.CheckCmd, s.HeadSHA, attemptID, actor)
 }
 
-func (o *Orchestrator) runReviewCheck(ctx context.Context, t *model.Thread, command, head, attemptID string) (*model.ThreadCheck, error) {
+func (o *Orchestrator) runReviewCheck(ctx context.Context, t *model.Thread, command, head, attemptID, actor string) (*model.ThreadCheck, error) {
+	policy, err := o.worktreeExecutionPolicy(*t, actor)
+	if err != nil {
+		return nil, err
+	}
 	c, err := o.store.StartThreadCheck(model.ThreadCheck{TaskAttemptID: attemptID, ThreadID: t.ID, Command: command, HeadSHA: head})
 	if err != nil {
 		return nil, err
 	}
 	o.publishThread(t)
-	c.Status, c.Summary, c.LogTail = worktree.RunBranchCheck(ctx, t.GitDir(), head, command)
+	c.Status, c.Summary, c.LogTail = worktree.RunBranchCheck(ctx, t.GitDir(), head, command, policy)
 	c.FinishedAt = time.Now().UTC().Format(time.RFC3339Nano)
 	err = o.store.FinishThreadCheck(*c)
 	if err == nil {
@@ -507,7 +511,7 @@ func (o *Orchestrator) landThread(ctx context.Context, id, actor string, options
 		return nil, ErrNoCommits
 	}
 	if p.CheckCmd != "" && s.HeadSHA != options.ExpectedHead && !options.Force {
-		check, err := o.runReviewCheck(ctx, t, p.CheckCmd, s.HeadSHA, "")
+		check, err := o.runReviewCheck(ctx, t, p.CheckCmd, s.HeadSHA, "", actor)
 		if err != nil {
 			return nil, err
 		}

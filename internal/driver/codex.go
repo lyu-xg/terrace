@@ -39,6 +39,9 @@ func (d codexDriver) SteerActiveTurn(ctx context.Context, threadID, prompt strin
 }
 
 func (d codexDriver) RunTurn(ctx context.Context, req model.TurnRequest, emit func(model.DriverEvent)) error {
+	if err := applyExecutionPolicy(&req); err != nil {
+		return err
+	}
 	if err := ctx.Err(); err != nil {
 		return err
 	}
@@ -140,10 +143,11 @@ func (d codexDriver) RunTurn(ctx context.Context, req model.TurnRequest, emit fu
 		}
 	}()
 
-	cmd := d.command(req, bridge)
+	var extra []string
 	if briefHome != "" {
-		cmd.Env = append(cmd.Env, "CODEX_HOME="+briefHome)
+		extra = append(extra, "CODEX_HOME="+briefHome)
 	}
+	cmd := d.command(req, bridge, extra...)
 	cmd.Stdin = input
 	stream := newCodexStream(emit, req.MCPToken, req.RemoteSessionID, rpc)
 	stream.persistent = req.Effort == "persistent" && d.validEffort(req.Model, req.Effort)
@@ -219,7 +223,7 @@ func (d codexDriver) RunTurn(ctx context.Context, req model.TurnRequest, emit fu
 	return nil
 }
 
-func (d codexDriver) command(req model.TurnRequest, bridge mcpServer) *exec.Cmd {
+func (d codexDriver) command(req model.TurnRequest, bridge mcpServer, extra ...string) *exec.Cmd {
 	args := []string{"app-server", "--stdio"}
 	if req.Role == "chat" {
 		search := "disabled"
@@ -251,9 +255,14 @@ func (d codexDriver) command(req model.TurnRequest, bridge mcpServer) *exec.Cmd 
 		cmd.Env = chatEnv(req, "codex")
 		return cmd
 	}
-	cmd.Env = cmd.Environ()
 	for key, value := range bridge.Env {
-		cmd.Env = append(cmd.Env, key+"="+value)
+		extra = append(extra, key+"="+value)
+	}
+	if req.ExecPolicy.ConfiguresEnv() {
+		cmd.Env = driverExecEnv(req, extra...)
+	} else {
+		// Keep os/exec's directory-specific PWD in legacy mode.
+		cmd.Env = req.ExecPolicy.Environment(cmd.Environ(), extra...)
 	}
 	return cmd
 }

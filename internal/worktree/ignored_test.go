@@ -120,7 +120,7 @@ func TestCleanupPreparedCopies(t *testing.T) {
 	m, repo, root := prepRepo(t)
 	dir, branch, base := newWorktree(t, m, repo, root)
 	paths := []string{".env", "config/local.yaml"}
-	must(t, m.PrepareWorktree(repo, dir, branch, paths, ""))
+	must(t, m.PrepareWorktree(repo, dir, branch, paths, "", nil))
 	cleanup := func() model.WorktreeCleanup {
 		return m.CleanupWorktree(repo, root, dir, branch, base, paths...)
 	}

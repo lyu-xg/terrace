@@ -14,15 +14,15 @@ import (
 const projectColumns = `id, name, description, workspace_path, extra_dirs_json, custom_instructions,
     coordinator_driver, coordinator_model, worker_driver, worker_model, created_at, updated_at, sort_order,
     worktree_copy_paths_json, worktree_setup_cmd, pinned, check_cmd, worker_playbook, approval_mode, theme_color,
-    coordinator_running_mode, coordinator_effort, worker_effort, coordinator_fallback, worker_fallback, allow_pipeline_checks,allow_cooperative_readonly_review,allow_repository_pipelines`
+    coordinator_running_mode, coordinator_effort, worker_effort, coordinator_fallback, worker_fallback, allow_pipeline_checks,allow_cooperative_readonly_review,allow_repository_pipelines,exec_policy_json`
 
 func scanProject(s scanner) (model.Project, error) {
 	var p model.Project
-	var extraDirs, worktreeCopyPaths, coordFallback, workerFallback string
+	var extraDirs, worktreeCopyPaths, coordFallback, workerFallback, execPolicy string
 	fields := []any{&p.ID, &p.Name, &p.Description, &p.WorkspacePath, &extraDirs, &p.CustomInstructions,
 		&p.CoordinatorDriver, &p.CoordinatorModel, &p.WorkerDriver, &p.WorkerModel, &p.CreatedAt, &p.UpdatedAt, &p.SortOrder,
 		&worktreeCopyPaths, &p.WorktreeSetupCmd, &p.Pinned, &p.CheckCmd, &p.WorkerPlaybook, &p.ApprovalMode, &p.ThemeColor,
-		&p.CoordinatorRunningMode, &p.CoordinatorEffort, &p.WorkerEffort, &coordFallback, &workerFallback, &p.AllowPipelineChecks, &p.AllowCooperativeReadonlyReview, &p.AllowRepositoryPipelines, &p.DefaultBridgeID, &p.WorkerCount, &p.RunningCount, &p.UnreadCount, &p.NeedsInputCount}
+		&p.CoordinatorRunningMode, &p.CoordinatorEffort, &p.WorkerEffort, &coordFallback, &workerFallback, &p.AllowPipelineChecks, &p.AllowCooperativeReadonlyReview, &p.AllowRepositoryPipelines, &execPolicy, &p.DefaultBridgeID, &p.WorkerCount, &p.RunningCount, &p.UnreadCount, &p.NeedsInputCount}
 	if err := s.Scan(fields...); err != nil {
 		return p, err
 	}
@@ -38,7 +38,12 @@ func scanProject(s scanner) (model.Project, error) {
 	if err := decodeJSON(extraDirs, &p.ExtraDirs, []string{}); err != nil {
 		return p, err
 	}
-	err := decodeJSON(worktreeCopyPaths, &p.WorktreeCopyPaths, []string{})
+	var err error
+	p.ExecPolicy, err = decodeExecPolicy(execPolicy)
+	if err != nil {
+		return p, err
+	}
+	err = decodeJSON(worktreeCopyPaths, &p.WorktreeCopyPaths, []string{})
 	return p, err
 }
 
@@ -148,6 +153,11 @@ func insertProject(tx *sql.Tx, p model.Project, workspaceMode, workdir string) (
 	p.ThemeColor = strings.ToLower(strings.TrimSpace(p.ThemeColor))
 	p.CoordinatorEffort = strings.ToLower(strings.TrimSpace(p.CoordinatorEffort))
 	p.WorkerEffort = strings.ToLower(strings.TrimSpace(p.WorkerEffort))
+	execPolicy, normalized, err := encodeExecPolicy(p.ExecPolicy)
+	if err != nil {
+		return nil, nil, err
+	}
+	p.ExecPolicy = normalized
 	extraDirs, err := json.Marshal(p.ExtraDirs)
 	if err != nil {
 		return nil, nil, err
@@ -167,11 +177,11 @@ func insertProject(tx *sql.Tx, p model.Project, workspaceMode, workdir string) (
 	if err := tx.QueryRow("SELECT COALESCE(MAX(sort_order), 0) + 1 FROM projects WHERE kind='workspace'").Scan(&p.SortOrder); err != nil {
 		return nil, nil, err
 	}
-	if _, err := tx.Exec("INSERT INTO projects ("+projectColumns+") VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+	if _, err := tx.Exec("INSERT INTO projects ("+projectColumns+") VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
 		p.ID, p.Name, p.Description, p.WorkspacePath, string(extraDirs), p.CustomInstructions,
 		p.CoordinatorDriver, p.CoordinatorModel, p.WorkerDriver, p.WorkerModel, p.CreatedAt, p.UpdatedAt, p.SortOrder,
 		string(worktreeCopyPaths), p.WorktreeSetupCmd, p.Pinned, p.CheckCmd, p.WorkerPlaybook, p.ApprovalMode, p.ThemeColor,
-		p.CoordinatorRunningMode, p.CoordinatorEffort, p.WorkerEffort, policyJSON(p.CoordinatorFallback), policyJSON(p.WorkerFallback), p.AllowPipelineChecks, p.AllowCooperativeReadonlyReview, p.AllowRepositoryPipelines); err != nil {
+		p.CoordinatorRunningMode, p.CoordinatorEffort, p.WorkerEffort, policyJSON(p.CoordinatorFallback), policyJSON(p.WorkerFallback), p.AllowPipelineChecks, p.AllowCooperativeReadonlyReview, p.AllowRepositoryPipelines, execPolicy); err != nil {
 		return nil, nil, err
 	}
 	if err := insertDefaultRepo(tx, p); err != nil {
@@ -215,6 +225,13 @@ func updateProject(conn queryer, projectID string, patch model.ProjectPatch) (*m
 		}
 	}
 	var fields patchFields
+	if patch.ExecPolicy != nil {
+		raw, _, err := encodeExecPolicy(patch.ExecPolicy)
+		if err != nil {
+			return nil, err
+		}
+		fields.add("exec_policy_json", raw)
+	}
 	if patch.DefaultBridgeID != nil {
 		if *patch.DefaultBridgeID == "" {
 			fields.add("default_bridge_id", nil)

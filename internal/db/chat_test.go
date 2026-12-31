@@ -10,6 +10,7 @@ import (
 )
 
 func removeChatMigration(t *testing.T, d *Database) {
+	removeExecPolicyMigration(t, d)
 	t.Helper()
 	_, err := d.conn.Exec(`DROP TRIGGER chat_project_fixed; DROP TRIGGER chat_project_delete;
  DROP TRIGGER chat_project_replace; DROP TRIGGER chat_thread_insert; DROP TRIGGER chat_thread_update;

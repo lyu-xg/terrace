@@ -14,7 +14,7 @@ type forkDriver struct {
 	fork func(context.Context, string, string) (string, error)
 }
 
-func (d *forkDriver) ForkSession(ctx context.Context, id, dir string) (string, error) {
+func (d *forkDriver) ForkSession(ctx context.Context, id, dir string, _ *model.ExecutionPolicy) (string, error) {
 	return d.fork(ctx, id, dir)
 }
 

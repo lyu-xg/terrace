@@ -38,6 +38,9 @@ func (d *piDriver) SteerActiveTurn(ctx context.Context, threadID, prompt string)
 }
 
 func (d *piDriver) RunTurn(ctx context.Context, req model.TurnRequest, emit func(model.DriverEvent)) error {
+	if err := applyExecutionPolicy(&req); err != nil {
+		return err
+	}
 	if err := ctx.Err(); err != nil {
 		return err
 	}
@@ -113,6 +116,8 @@ func (d *piDriver) RunTurn(ctx context.Context, req model.TurnRequest, emit func
 	cmd := exec.Command(d.bin, args...)
 	if req.Role == "chat" {
 		cmd.Env = chatEnv(req, "pi")
+	} else {
+		cmd.Env = driverExecEnv(req)
 	}
 	cmd.Dir, cmd.Stdin = req.Workdir, input
 	stream := piStream{turnStream: turnStream{emit: emit, token: req.MCPToken}, rpc: rpc}

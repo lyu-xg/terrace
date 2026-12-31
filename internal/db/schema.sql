@@ -15,7 +15,8 @@ CREATE TABLE IF NOT EXISTS projects (
     theme_color TEXT NOT NULL DEFAULT '',
     coordinator_running_mode TEXT NOT NULL DEFAULT 'steer',
     coordinator_effort TEXT NOT NULL DEFAULT '',
-    worker_effort TEXT NOT NULL DEFAULT ''
+    worker_effort TEXT NOT NULL DEFAULT '',
+    exec_policy_json TEXT NOT NULL DEFAULT ''
 );
 
 CREATE TABLE IF NOT EXISTS threads (

@@ -45,6 +45,8 @@ type detachedTurn struct {
 // Persist the context used to resume scheduling and settle the existing
 // transcript. The supervisor gets its separate launch request through stdin.
 type detachedState struct {
+	ExecPolicy *model.ExecutionPolicy `json:"exec_policy,omitempty"`
+
 	Scheduled                                                                           model.ScheduledKind  `json:",omitempty"`
 	ScheduleRevision                                                                    int                  `json:",omitempty"`
 	TaskAttempt                                                                         string               `json:",omitempty"`
@@ -401,8 +403,12 @@ func (o *Orchestrator) updateDetachedThreadLocked(threadID string, turn *activeT
 
 // On an unrestricted host a restricted snapshot may still reflect the
 // current Bridge policy. Restarting cannot lift that policy.
-func (o *Orchestrator) canElevateSnapshot(d *detachedTurn) bool {
+func (o *Orchestrator) canElevateSnapshot(thread model.Thread, d *detachedTurn, in turnInput) bool {
 	if d == nil || d.snapshot.Scheduled == model.ProjectHeartbeat || !d.snapshot.Restricted {
+		return false
+	}
+	policy, err := o.executionPolicy(thread, in.origin)
+	if err != nil || policy.RestrictsExecution() {
 		return false
 	}
 	if d.record.BridgeID == "" {
@@ -417,25 +423,36 @@ func (o *Orchestrator) canElevateSnapshot(d *detachedTurn) bool {
 
 func (o *Orchestrator) sendPendingSteerLocked(thread model.Thread, turn *activeTurn) error {
 	d := turn.detached
-	item, err := o.store.GetQueuedTurn(thread.ID, d.snapshot.NativeID)
+	input, err := o.pendingSteerInputLocked(thread, turn, d.snapshot.NativeID)
 	if err != nil {
 		return err
 	}
+	if d.record.BridgeID != "" {
+		return o.bridgeControlLocked(d, "steer", d.snapshot.NativeID, nativeSteerPrompt(input), "")
+	}
+	return d.files.Steer(d.snapshot.NativeID, nativeSteerPrompt(input))
+}
+
+func (o *Orchestrator) pendingSteerInputLocked(thread model.Thread, turn *activeTurn, id string) (turnInput, error) {
+	item, err := o.store.GetQueuedTurn(thread.ID, id)
+	if err != nil {
+		return turnInput{}, err
+	}
 	if item == nil {
-		return ErrQueueNotFound
+		return turnInput{}, ErrQueueNotFound
 	}
 	input, err := o.queueInput([]model.QueuedTurn{*item})
 	if err != nil {
-		return err
+		return turnInput{}, err
 	}
 	// A pending remote steer must already be bound to this exact exchange.
 	if !o.acceptsSteer(thread, turn, input) || input.remoteMessage() && !turn.input.cause.SameCause(input.cause) {
-		return errors.New("pending steer belongs to a different cause")
+		return turnInput{}, errors.New("pending steer belongs to a different cause")
 	}
-	if d.record.BridgeID != "" {
-		return o.bridgeControlLocked(d, "steer", item.ID, nativeSteerPrompt(input), "")
+	if !o.compatibleExecutionPolicy(thread, turn, input) {
+		return turnInput{}, errors.New("pending steer execution policy changed")
 	}
-	return d.files.Steer(item.ID, nativeSteerPrompt(input))
+	return input, nil
 }
 
 func (o *Orchestrator) releaseSteerWaitLocked(turn *activeTurn) {

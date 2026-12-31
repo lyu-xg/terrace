@@ -353,7 +353,7 @@ func TestDiskResolvedGraceAndLocalBundle(t *testing.T) {
 	create := func(id, status string, age time.Duration) string {
 		dir, branch, base, err := f.wm.CreateWorktree(repo, root, id, id)
 		must(t, err)
-		must(t, f.wm.PrepareWorktree(repo, dir, branch, p.WorktreeCopyPaths, ""))
+		must(t, f.wm.PrepareWorktree(repo, dir, branch, p.WorktreeCopyPaths, "", p.ExecPolicy))
 		reviewCommit(t, dir, "worker.txt", id)
 		must(t, os.WriteFile(filepath.Join(dir, "out.log"), []byte("output"), 0600))
 		_, err = f.store.CreateThread(model.Thread{ID: id, ProjectID: p.ID, Workdir: dir, WorkspaceMode: "worktree", Status: status, BranchName: branch, BaseBranch: base})

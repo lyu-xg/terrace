@@ -393,11 +393,20 @@ func (o *Orchestrator) prepareBridge(bt *bridgeTurn) {
 		o.endBridgeLocked(bt, err)
 		return
 	}
+	policy, err := o.executionPolicy(t, in.origin)
+	if err == nil && policy.ConfiguresEnv() && !b.Capabilities.SupportsExecPolicy {
+		err = errors.New("bridge does not advertise exec_policy support; upgrade the runner before dispatch")
+	}
+	if err != nil {
+		o.endBridgeLocked(bt, err)
+		return
+	}
+	bt.turn.execPolicy = policy
 	bt.job = job
 	bt.initialStatus = initialStatus
 	bt.offered = true
 	bt.setDeadlineLocked(offerTTL)
-	bt.unrestricted = o.unrestrictedAgents && b.Policy.AllowUnrestricted && !in.cause.RestrictsUnrestricted() && !t.ReadOnly()
+	bt.unrestricted = b.Policy.AllowUnrestricted && o.allowUnrestricted(t, in, policy)
 	if job != nil {
 		in.attachments = slices.Clone(in.attachments)
 		for i, a := range in.attachments {
@@ -414,6 +423,9 @@ func (o *Orchestrator) prepareBridge(bt *bridgeTurn) {
 	if job != nil {
 		frame["workspace"] = job.Workspace
 		frame["attachments"] = job.Attachments
+	}
+	if policy != nil && b.Capabilities.SupportsExecPolicy {
+		frame["exec_policy"] = policy
 	}
 	if !bt.session.Send(frame) {
 		o.endBridgeLocked(bt, errors.New("connection closed"))
@@ -449,6 +461,10 @@ func (o *Orchestrator) acceptBridgeLocked(bt *bridgeTurn) error {
 	if bt.unrestricted && !b.Policy.AllowUnrestricted {
 		return errors.New("bridge policy changed during offer")
 	}
+	if !o.compatibleExecutionPolicy(t, bt.turn, in) {
+		return errors.New("execution policy changed during offer")
+	}
+	s.ExecPolicy = bt.turn.execPolicy
 	s.Restricted = !bt.unrestricted
 	data, err := json.Marshal(s)
 	if err != nil {

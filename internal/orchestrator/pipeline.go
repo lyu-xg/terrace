@@ -382,7 +382,11 @@ func (o *Orchestrator) dispatchTask(ctx context.Context, t Task, s pipelineSpec,
 				if _, _, err := o.validateTask(ctx, t, s); err != nil {
 					return err
 				}
-				if err := prep.PrepareWorktree(repo.Path, w.Workdir, w.BranchName, p.WorktreeCopyPaths, p.WorktreeSetupCmd); err != nil {
+				policy, err := o.threadExecutionPolicy(*w)
+				if err != nil {
+					return err
+				}
+				if err := prep.PrepareWorktree(repo.Path, w.Workdir, w.BranchName, p.WorktreeCopyPaths, p.WorktreeSetupCmd, policy); err != nil {
 					return err
 				}
 			}
@@ -566,7 +570,7 @@ func (o *Orchestrator) executeCheck(ctx context.Context, t Task, s pipelineSpec,
 		return err
 	}
 	defer func() { o.mu.Lock(); delete(o.tasks.checking, t.ID); o.mu.Unlock() }()
-	check, err := o.reviewCheck(ctx, w.ID, t.HeadSHA, s.CheckDigest, a.ID)
+	check, err := o.reviewCheck(ctx, w.ID, t.HeadSHA, s.CheckDigest, a.ID, t.OwnerThreadID)
 	if err != nil || check == nil {
 		o.blockTask(*fresh, "check interrupted or unavailable")
 		return nil

@@ -40,10 +40,10 @@ func (o *Orchestrator) BindChannel(b model.ChannelBinding, reset bool) (*model.C
 	}
 	return binding, err
 }
-func (o *Orchestrator) ConfigureChannel(project, id string, topic, running *string, owners *[]string, disable bool) error {
+func (o *Orchestrator) ConfigureChannel(project, id string, topic, running *string, owners *[]string, disable bool, policy ...*model.ExecutionPolicy) error {
 	o.mu.Lock()
 	defer o.mu.Unlock()
-	if err := o.store.ConfigureChannelBinding(project, id, topic, running, owners, disable); err != nil {
+	if err := o.store.ConfigureChannelBinding(project, id, topic, running, owners, disable, policy...); err != nil {
 		return err
 	}
 	o.publishBindingThreadsLocked(project)

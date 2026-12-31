@@ -47,6 +47,7 @@ func runChannel(args []string, stdout, stderr io.Writer) error {
 	var entry model.ChannelBindEntry
 	var out model.ChannelOutboundInput
 	var bindingID, file, owners string
+	var execPolicy json.RawMessage
 	var asJSON, dryRun bool
 	socket := fs.String("server", os.Getenv("TERRACE_SERVER"), "Local Unix socket path or unix:///path (default TERRACE_SERVER)")
 	switch cmd {
@@ -88,6 +89,12 @@ func runChannel(args []string, stdout, stderr io.Writer) error {
 		fs.StringVar(&entry.ConversationKind, "kind", "", "Conversation kind: direct or group (required)")
 		fs.StringVar(&entry.ThreadID, "thread", "", "Coordinator thread ID (default project Coordinator)")
 		fs.BoolVar(&entry.ResetSession, "reset-session", false, "Confirm session reset for a thread with history")
+	}
+	if cmd == "configure" {
+		fs.Func("exec-policy", "Execution policy JSON object or null to clear (root operator socket)", func(raw string) error {
+			execPolicy = json.RawMessage(raw)
+			return nil
+		})
 	}
 	if cmd == "configure" || cmd == "disable" {
 		fs.StringVar(&bindingID, "binding", "", "Existing binding ID (required)")
@@ -183,9 +190,18 @@ func runChannel(args []string, stdout, stderr io.Writer) error {
 		_, err = fmt.Fprintln(stdout, b.ID)
 		return err
 	case "configure":
+		// Validate after flag parsing so diagnostics never include the flag value.
+		if execPolicy != nil {
+			var policy model.ExecutionPolicy
+			if json.Unmarshal(execPolicy, &policy) != nil {
+				return errors.New("invalid execution policy")
+			}
+		}
 		patch := map[string]any{}
 		fs.Visit(func(f *flag.Flag) {
 			switch f.Name {
+			case "exec-policy":
+				patch["exec_policy"] = execPolicy
 			case "topic-mode":
 				patch["topic_mode"] = entry.TopicMode
 			case "running-mode":
@@ -195,7 +211,7 @@ func runChannel(args []string, stdout, stderr io.Writer) error {
 			}
 		})
 		if len(patch) == 0 {
-			return errors.New("configure requires --topic-mode, --running-mode or --owner-ids")
+			return errors.New("configure requires --topic-mode, --running-mode, --owner-ids or --exec-policy")
 		}
 		return client.Configure(ctx, entry.ProjectID, bindingID, patch)
 	case "disable":

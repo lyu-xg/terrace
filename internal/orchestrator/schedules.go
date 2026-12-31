@@ -329,7 +329,7 @@ func (o *Orchestrator) startHeartbeat(s model.Schedule, r model.ScheduleRun) err
 	if o.launchDetached {
 		return o.startDetachedLocked(t, st, input)
 	}
-	msg, err := o.store.CreateMessage(model.Message{ThreadID: id, Cause: r.Cause, Role: "assistant", Status: "streaming", AuthorLabel: t.Driver + ":" + t.Model}, nil)
+	msg, err := o.store.CreateMessage(model.Message{ThreadID: id, Cause: r.Cause, Role: "assistant", Status: "streaming", AuthorLabel: model.AssistantAuthorLabel(t.Driver, t.Model)}, nil)
 	if err != nil {
 		return err
 	}

@@ -328,7 +328,7 @@ func (o *Orchestrator) setRoute(thread *model.Thread, t *activeTurn, current mod
 		}
 	} else if n != nil {
 		t.live.RuntimeNotice = n
-		t.live.AuthorLabel = current.Driver + ":" + current.Model
+		t.live.AuthorLabel = model.AssistantAuthorLabel(current.Driver, current.Model)
 		if err := o.store.UpdateMessage(t.live.ID, model.MessagePatch{AuthorLabel: &t.live.AuthorLabel, RuntimeNotice: n}); err != nil {
 			return err
 		}
@@ -421,7 +421,7 @@ func quotedHistory(thread model.Thread, rows []model.Message, inputID string) (s
 func (o *Orchestrator) retryMessageLocked(thread model.Thread, t *activeTurn, r model.Runtime, n *model.RuntimeNotice) error {
 	old := cloneMessage(*t.live)
 	old.Status = "error"
-	m := model.Message{ThreadID: thread.ID, Role: "assistant", AuthorLabel: r.Driver + ":" + r.Model, Status: "streaming", RuntimeNotice: n, ChannelOrigin: old.ChannelOrigin, Cause: old.Cause, PeerOrigin: old.PeerOrigin}
+	m := model.Message{ThreadID: thread.ID, Role: "assistant", AuthorLabel: model.AssistantAuthorLabel(r.Driver, r.Model), Status: "streaming", RuntimeNotice: n, ChannelOrigin: old.ChannelOrigin, Cause: old.Cause, PeerOrigin: old.PeerOrigin}
 	var created *model.Message
 	if d := t.detached; d != nil {
 		id, err := o.runner.Allocate()

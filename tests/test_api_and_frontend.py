@@ -2541,6 +2541,7 @@ const exposeAppHelpers = `
     diskPolicyFromForm, renderSingleToolCardHtml, buildWorkTraceTimeline,
     loadBoard, saveBoard, wireBoard, syncThreadRefLinks, syncWorkerBadges,
     stubFilePreview(open) { preview.openFile = open; },
+    buildMessageHoverChrome, replyAuthorLabel, ensureLiveMessage,
     renderMessageElement, channelBadges, reconcileMessageOrder, renderConnectedInstances, renderRemotePeers,
     federationDraftButton, fedError, configureFederation, renderFederation,
     setMediaProject(projectId) { state.activeProjectId = projectId; },
@@ -6454,13 +6455,13 @@ for (const thread of [coordThread, workerThread]) {
 }
 fns.rememberChoice({...choice, thread_id: "thr_abc123", status: "completed", question: "Format?",
   resolution_summary: "Table", choice: {answer: {selected_ids: ["table"]}}});
-state.queueByThread.thr_abc123 = [{id: "queued", choice_request_id: choice.id, content: "Table"}];
+state.queueByThread.thr_abc123 = [{id: "queued", choice_request_id: choice.id, is_request_reply: true, content: "Table"}];
 state.messagesByThread.thr_abc123 = [{id: "ask", role: "assistant"}];
 const queuePane = {activeThreadId: "thr_abc123", el: (id) => nodes[id]};
 fns.renderComposerQueue(queuePane);
 const preview = nodes["composer-queue"].innerHTML;
 if (!preview.includes("Queued (1)") || !preview.includes("Format?") || preview.includes("Table") ||
-    !preview.includes("data-queue-edit")) throw new Error("Expected queued choice status and actions without a duplicate answer");
+    preview.includes("queue-actions")) throw new Error("Expected a read-only choice preview without a duplicate answer");
 state.messagesByThread.thr_abc123 = [];
 fns.renderComposerQueue(queuePane);
 if (!nodes["composer-queue"].innerHTML.includes("Table")) throw new Error("Missing offscreen queued answer");
@@ -12361,6 +12362,29 @@ const mkMsg = (i) => ({
 
 """ + checks)
 
+    def test_assistant_author_labels_in_workspace_and_chat(self) -> None:
+        self.run_history_node(r"""
+const { buildMessageHoverChrome, replyAuthorLabel, ensureLiveMessage } = sandbox.window.helpers;
+const pane = { name: "coordinator", activeThreadId: "thr_hist" };
+for (const mode of ["projects", "chat"]) {
+  state.appMode = mode;
+  for (const [label, expected] of [["agy:", "agy"], ["agy", "agy"], ["agy::", "agy"],
+      ["agy:gemini-4-neon-high", "agy:gemini-4-neon-high"]]) {
+    const message = {...mkMsg(1), author_label: label};
+    const footer = buildMessageHoverChrome(pane, message, {hasBlocks: true});
+    const author = footer.children[0].children.find(el => el.className === "msg-hover-author");
+    assert.equal(author.textContent, expected);
+    assert.equal(replyAuthorLabel(pane, message), expected);
+  }
+}
+assert.equal(replyAuthorLabel(pane, {...mkMsg(2), author_label: "Name:"}), "Name:");
+for (const model of ["", "  ", undefined, "gemini-4-neon-high"]) {
+  state.threads = [{id: "thr_hist", driver: "agy", model}];
+  state.messagesByThread.thr_hist = [];
+  assert.equal(ensureLiveMessage("thr_hist", "live").author_label, model?.trim() ? "agy:" + model : "agy");
+}
+""")
+
     def test_queued_choice_preview_refreshes_on_choice_and_history_arrival(self) -> None:
         self.run_history_node(r"""
 async function run() {
@@ -12372,7 +12396,13 @@ async function run() {
   state.loadedThreads.add(tid);
   state.messagesByThread[tid] = [mkMsg(2)];
   const tray = pane.el("composer-queue");
-  updateComposerQueue(tid, [{id: "queued", choice_request_id: "format", content: "Table"}]);
+  const answer = {id: "queued", choice_request_id: "format", content: "Table"};
+  updateComposerQueue(tid, [{id: "queued", content: "Table"}]);
+  assert.match(tray.innerHTML, /data-queue-edit/);
+  for (const row of [answer, {...answer, is_request_reply: true}]) {
+    updateComposerQueue(tid, [row]);
+    assert.doesNotMatch(tray.innerHTML, /queue-actions|data-queue-(edit|delete|steer)/);
+  }
   assert.match(tray.innerHTML, /Table/);
   applyChoiceUpdate({id: "format", thread_id: tid, source_message_id: source.id, status: "completed",
     question: "Format?", resolution_summary: "Table", choice: {answer: {other_text: "Table"}}});

@@ -17,6 +17,14 @@ const ProjectContextHeading = "## Project Context"
 // ProjectSnapshotHeading begins the optional context a resumed driver can trim.
 const ProjectSnapshotHeading = "## Project Snapshot"
 
+// AssistantAuthorLabel records the runtime even when the driver selects its own model.
+func AssistantAuthorLabel(driver, name string) string {
+	if strings.TrimSpace(name) == "" {
+		return driver
+	}
+	return driver + ":" + name
+}
+
 // Project represents a Terrace workspace project.
 type Project struct {
 	AllowPipelineChecks            bool           `json:"allow_pipeline_checks"`

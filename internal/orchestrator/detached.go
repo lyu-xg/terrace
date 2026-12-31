@@ -77,6 +77,7 @@ type detachedState struct {
 	Signal, Reason                                                                      string
 	Steers                                                                              []string
 	NativeID                                                                            string
+	SoftOnly                                                                            bool `json:",omitempty"`
 	FinalReply                                                                          string
 	HadError                                                                            bool
 	TranscriptPrefix                                                                    []string   `json:",omitempty"`
@@ -138,7 +139,7 @@ func (o *Orchestrator) detachedSnapshot(thread *model.Thread, state *threadState
 func (o *Orchestrator) commitDetachedLocked(thread *model.Thread, state *threadState, in turnInput, record model.DetachedTurn, files runner.Turn, snapshot detachedState, remote *bridgeTurn) error {
 	id, token := record.MessageID, record.Token
 	message := model.Message{ChannelOrigin: in.origin.Inherit(), Cause: in.cause, PeerOrigin: in.peer.UserOrigin(), ID: id, ThreadID: thread.ID, Role: "assistant",
-		AuthorLabel: thread.Driver + ":" + thread.Model, Status: "streaming"}
+		AuthorLabel: model.AssistantAuthorLabel(thread.Driver, thread.Model), Status: "streaming"}
 	var input *model.Message
 	if !in.preRecorded {
 		value := turnInputMessage(thread, in)
@@ -339,8 +340,12 @@ func (o *Orchestrator) reattachTurnLocked(record model.DetachedTurn) error {
 			if s.NativeID != "" {
 				if err := o.sendPendingSteerLocked(*thread, turn); err != nil {
 					logTurnError(thread.ID, "restore detached steer request", err)
-					state.steers = []string{s.NativeID}
-					o.cancelLocked(state, "steer")
+					// An earlier send may already have reached the supervisor.
+					// Keep the receipt pending until acknowledgement or normal exit.
+					if !s.SoftOnly {
+						state.steers = []string{s.NativeID}
+						o.cancelLocked(state, "steer")
+					}
 				}
 			}
 		}
@@ -817,7 +822,8 @@ func (o *Orchestrator) checkpointDetachedLocked(thread model.Thread, turn *activ
 			}
 		}
 	case event.Steer != nil && event.Steer.ID == s.NativeID:
-		settledSteer, s.NativeID = true, ""
+		softOnly := s.SoftOnly
+		settledSteer, s.NativeID, s.SoftOnly = true, "", false
 		mark := s.SteerMark
 		s.SteerMark = nil
 		if event.Steer.Delivered || event.Steer.Indeterminate {
@@ -852,7 +858,7 @@ func (o *Orchestrator) checkpointDetachedLocked(thread model.Thread, turn *activ
 				return err
 			}
 			patch.SplitState = string(data)
-		} else if s.Reason == "" {
+		} else if !softOnly && s.Reason == "" {
 			s.Reason, s.Steers, stopAfterSteer = "steer", []string{event.Steer.ID}, true
 		}
 	}

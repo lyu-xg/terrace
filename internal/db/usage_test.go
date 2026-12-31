@@ -716,3 +716,34 @@ func TestBudgetUsageLiveAndHistorical(t *testing.T) {
 	equal(t, b.Thread.CacheReadTokens, int64(10))
 	equal(t, b.Thread.Turns, 2)
 }
+
+func TestUsageAssistantAuthorLabel(t *testing.T) {
+	d := openTestDB(t)
+	_, thread := createProject(t, d)
+	equal(t, model.AssistantAuthorLabel("agy", "  "), "agy")
+	equal(t, model.AssistantAuthorLabel("agy", "gemini-4-neon-high"), "agy:gemini-4-neon-high")
+	for _, label := range []string{model.AssistantAuthorLabel("agy", ""), "agy:"} {
+		_, err := d.CreateMessage(model.Message{ThreadID: thread.ID, Role: "assistant", Status: "done",
+			AuthorLabel: label, Usage: map[string]any{"input_tokens": 7, "usage_scope": "turn"}}, nil)
+		check(t, err)
+	}
+	_, err := d.UpdateThread(thread.ID, model.ThreadPatch{Driver: pointer("codex"), Model: pointer("other")})
+	check(t, err)
+	until := time.Now().UTC()
+	report, efficiency, err := d.UsageReport(t.Context(), time.Time{}, until)
+	check(t, err)
+	ledger, err := d.UsageLedger(t.Context(), time.Time{}, until)
+	check(t, err)
+	for _, l := range []usage.Ledger{report, ledger} {
+		equal(t, len(l.ByDriver), 1)
+		equal(t, l.ByDriver[0].Driver, "agy")
+		equal(t, len(l.ByModel), 1)
+		equal(t, l.ByModel[0].Model, "")
+		equal(t, l.ByModel[0].Turns, 2)
+		equal(t, l.ByModel[0].InputTokens, int64(14))
+	}
+	equal(t, len(efficiency.ByModel), 1)
+	equal(t, efficiency.ByModel[0].Driver, "agy")
+	equal(t, efficiency.ByModel[0].Model, "")
+	equal(t, efficiency.ByModel[0].CompletedTurns, 2)
+}

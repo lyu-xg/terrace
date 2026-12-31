@@ -386,6 +386,20 @@ func loadUsageThreadMeta(ctx context.Context, tx *sql.Tx) (map[string]usageThrea
 	return threads, nil
 }
 
+// Bare runtime names and historical "driver:" labels both record an
+// unspecified model. Other legacy labels (e.g. "Assistant") carry no runtime.
+func usageRuntime(label string) (string, string) {
+	driver, name, qualified := strings.Cut(label, ":")
+	if !qualified {
+		switch driver {
+		case "agy", "claude", "codex", "pi":
+		default:
+			return "", ""
+		}
+	}
+	return driver, strings.TrimSpace(name)
+}
+
 func scanUsageRow(rows *sql.Rows, threadMeta map[string]usageThreadMeta, until time.Time) (usageWindowRow, bool, error) {
 	var threadID, label, raw, created, status string
 	var fallback bool
@@ -401,10 +415,7 @@ func scanUsageRow(rows *sql.Rows, threadMeta map[string]usageThreadMeta, until t
 		return usageWindowRow{}, false, nil
 	}
 	driver, model := meta.driver, meta.model
-	historicalDriver, historicalModel, hasLabel := strings.Cut(label, ":")
-	if !hasLabel {
-		historicalDriver = ""
-	}
+	historicalDriver, historicalModel := usageRuntime(label)
 	if historicalDriver != "" {
 		driver, model = historicalDriver, historicalModel
 	}
@@ -612,7 +623,7 @@ func scanThreadUsageRows(rows *sql.Rows, result map[string]usage.ThreadTotals, m
 		if err := rows.Scan(&row.threadID, &row.driver, &label, &raw, &worked); err != nil {
 			return err
 		}
-		if driver, _, ok := strings.Cut(label, ":"); ok && driver != "" {
+		if driver, _ := usageRuntime(label); driver != "" {
 			row.driver, row.historicalDriver = driver, driver
 		}
 		_ = json.Unmarshal(raw, &row.data)

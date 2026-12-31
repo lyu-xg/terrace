@@ -1217,7 +1217,7 @@ import { bootLoadInFlight } from "./boot.js";
         id: messageId,
         thread_id: threadId,
         role: "assistant",
-        author_label: t ? `${t.driver}:${t.model}` : "assistant",
+        author_label: t ? (t.model?.trim() ? `${t.driver}:${t.model}` : t.driver) : "assistant",
         content: "",
         tool_calls: [],
         work_trace: [],

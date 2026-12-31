@@ -80,13 +80,13 @@ func (d *Database) CreateChoiceRequest(req model.ThreadRequest) (*model.Thread, 
 }
 
 type choiceResult struct {
-	request  *model.ThreadRequest
-	inserted bool
+	request *model.ThreadRequest
+	queueID string
 }
 
 // AnswerChoiceRequest commits the final card and its ordinary user turn together.
-// A retry can observe the answer but can never enqueue it a second time.
-func (d *Database) AnswerChoiceRequest(threadID, requestID string, a model.ChoiceAnswer) (*model.ThreadRequest, bool, error) {
+// Only the first submission returns a queue ID. Retries return the completed card.
+func (d *Database) AnswerChoiceRequest(threadID, requestID string, a model.ChoiceAnswer) (*model.ThreadRequest, string, error) {
 	d.mu.Lock()
 	defer d.mu.Unlock()
 	result, err := transaction(d.conn, func(tx *sql.Tx) (choiceResult, error) {
@@ -135,14 +135,15 @@ func (d *Database) AnswerChoiceRequest(threadID, requestID string, a model.Choic
 		if err != nil {
 			return choiceResult{}, err
 		}
+		queueID := newID("queue")
 		err = insertQueuedTurn(tx, model.QueuedTurn{
-			ID: newID("queue"), ProjectID: r.ProjectID, ThreadID: r.ThreadID, SenderRole: "user", AuthorLabel: a.AnsweredBy,
+			ID: queueID, ProjectID: r.ProjectID, ThreadID: r.ThreadID, SenderRole: "user", AuthorLabel: a.AnsweredBy,
 			Mode: "queue", Content: content, HiddenContext: "[Choice answer]\n" + string(context), CreatedAt: a.AnsweredAt,
 			Cause: r.Cause, ChoiceRequestID: r.ID, ChannelOrigin: r.ChannelOrigin.Inherit(),
 		}, "[]")
-		return choiceResult{request: r, inserted: true}, err
+		return choiceResult{request: r, queueID: queueID}, err
 	})
-	return result.request, result.inserted, err
+	return result.request, result.queueID, err
 }
 
 func releaseChoiceWait(tx *sql.Tx, r *model.ThreadRequest) error {

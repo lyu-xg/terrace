@@ -216,7 +216,7 @@ func (o *Orchestrator) run(thread model.Thread, state *threadState, turn *active
 	var err error
 	if message == nil {
 		message, err = o.store.CreateMessage(model.Message{
-			PeerOrigin: turn.input.peer.UserOrigin(), Cause: turn.input.cause, ThreadID: thread.ID, Role: "assistant", AuthorLabel: thread.Driver + ":" + thread.Model,
+			PeerOrigin: turn.input.peer.UserOrigin(), Cause: turn.input.cause, ThreadID: thread.ID, Role: "assistant", AuthorLabel: model.AssistantAuthorLabel(thread.Driver, thread.Model),
 			Status: "streaming", ToolCalls: []model.ToolCall{}, Usage: map[string]any{},
 		}, nil)
 	}
@@ -315,7 +315,7 @@ func (o *Orchestrator) completeTurn(thread model.Thread, state *threadState, tur
 		if errors.Is(err, errMissingExit) && turn.reason != "guardrail" && turn.reason != "forwarded" && turn.reason != "asker_deleted" {
 			turn.reason = ""
 			state.paused = true
-		} else if id := turn.detached.snapshot.NativeID; id != "" && turn.reason == "" {
+		} else if id := turn.detached.snapshot.NativeID; id != "" && !turn.detached.snapshot.SoftOnly && turn.reason == "" {
 			// The supervisor may have finished before polling this steer.
 			// Promote the undelivered instruction as we do after a rejection.
 			turn.reason, state.steers = "steer", []string{id}

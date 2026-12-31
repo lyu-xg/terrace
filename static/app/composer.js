@@ -108,6 +108,7 @@ import {
         ? tr("queue.choiceAnswer", { question: request.question })
         : item.content;
     });
+    const isReply = item => item.is_request_reply || item.choice_request_id;
     const queueKey = JSON.stringify([
       thread?.id || "",
       (typeof i18n !== "undefined" ? i18n?.getLang() : "") || "",
@@ -118,7 +119,7 @@ import {
       queue.map((item, index) => [
         item.id,
         previews[index],
-        item.is_request_reply ? 1 : 0,
+        isReply(item) ? 1 : 0,
         item.attachments?.length || 0,
         item.reply_to?.message_id || "",
         item.reply_to?.excerpt || "",
@@ -164,7 +165,7 @@ import {
               <div class="queue-preview">${escHtml(previews[index])}</div>
               ${attachments ? `<span class="queue-attachments">${escHtml(attachments)}</span>` : ""}
             </div>
-            ${item.is_request_reply ? "" : `<div class="queue-actions">
+            ${isReply(item) ? "" : `<div class="queue-actions">
               ${steerBlocked ? "" : `<button type="button" class="queue-action" data-queue-steer="${id}" title="${escHtml(tr("queue.steerTitle"))}" ${disabled}>${escHtml(tr("composer.steer"))}</button>`}
               ${item.channel_origin?.source ? "" : `<button type="button" class="queue-action" data-queue-edit="${id}" title="${escHtml(tr("queue.editTitle"))}" ${disabled}>${escHtml(tr("queue.edit"))}</button>`}
               <button type="button" class="queue-action" data-queue-delete="${id}" ${disabled}>${escHtml(tr("queue.remove"))} <span aria-hidden="true">×</span></button>

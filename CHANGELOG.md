@@ -4,6 +4,17 @@ This changelog follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) 
 
 ## [Unreleased]
 
+## [1.5.18] - 2027-01-01
+
+### Added
+
+- **Policy-bound runner bridge routing for Coordinators & opt-in Linux `bwrap` sandbox**: extend `ExecutionPolicy` with optional `runner_bridge` and sticky `sandbox_mode: "bwrap"` (default off), monotonically inherited across projects, channel bindings, Coordinators, spawned Workers, pipeline stages, and disabled-binding sticky threads, failing closed on conflicts, offline/incapable runners, and host-side `WorktreeSetupCmd`/`CheckCmd`. Support running Coordinators on designated low-privilege `terrace bridge` runners with server-authoritative MCP permissions and opt-in per-turn Linux `bwrap` pid+mount+uts namespace isolation (`--sandbox=bwrap`, `--sandbox-ro-bind`/`--sandbox-rw-bind`, canonical symlink checks, read-only per-turn attachment binds, and named `cli-home` persistent session mounts) (#242).
+- **Opt-in Ed25519 short-lived turn identity tokens (`TERRACE_TURN_IDENTITY_TOKEN`)**: add a zero-dependency standard-library Ed25519 JWT issuer/verifier (`internal/identity`) with `0600` key storage, offline PKIX PEM / RFC 7517 OKP JWKS export (`terrace identity public-key`), strict protected-header validation, and opt-in `ExecutionPolicy.turn_identity_audience`. Inject fresh short-lived tokens across local CLIs, detached supervisors, capability-negotiated runner bridges, and `bwrap` sandboxes with full error/notice redaction, preserving immutable sender and group claims across spawned Workers and pipeline stages while emitting `actor_kind: "service"` for background, scheduled, and federation turns (#243).
+
+### Notes
+
+- Zero database migration (SQLite Schema 57 unchanged from `v1.5.16`–`v1.5.17`; Bridge wire v1 unchanged; zero new third-party Go dependencies).
+
 ## [1.5.17] - 2026-12-31
 
 ### Added

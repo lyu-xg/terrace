@@ -4,6 +4,18 @@ This changelog follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) 
 
 ## [Unreleased]
 
+## [1.5.16] - 2026-12-31
+
+### Added
+
+- **Optional explicit channel outbound mode & internal failure alerts**: add opt-in per-binding `outbound_mode: "explicit"` via idempotent SQLite Schema 57 migration (`channel_bindings.outbound_mode`, `channel_delivery_state`, `channel_ops_alerts`), gating all implicit agent-turn chat deliveries (final replies, steer splits, `ask_user` cards, crash recovery, turn failures, and guardrail alerts) at the transactional outbox boundary while keeping legacy bindings unchanged and authenticated external `/outbound/send` / `terrace channel send` proactive sends available. Add persistent 1-shot anti-silent-drop decision nudges for direct-chat turns (exempting `channel_no_reply`, soft-steer splits, blocked `ask_user`/approval turns, background turns, and disabled bindings), atomic retirement of queued/leased legacy implicit outbox rows on cutover to `explicit`, owner/operator `channel-ops-alerts` API & `terrace channel alerts` CLI, and default `reply_to_message_id` inheritance with explicit `inherit_reply` override on `channel_send` (#236).
+- **All / External conversation view toggle on channel-bound threads**: add a lightweight segmented `All` / `External` (`全部` / `外部对话`) view switcher in channel-bound thread headers (hidden on non-channel threads and Chat mode) that filters the timeline to genuine external channel dialogue (inbound messages, non-silent `channel_outbound` messages, and legacy delivered replies without internal tool folds or notices), with empty-state restore, live WS sync, and automatic fallback to `All` on QuickJump, Attention jump, and hidden reply-quote jump (#237).
+- **3-tier Conversation width preference in Settings -> General**: widen default conversation columns from `760px` to `880px` (`820px` compact / `940px` large) across Workspace and Chat views via shared CSS variables (`--conversation-max-width`, `--user-bubble-max-width`) and add a `Standard` / `Wide` (`1120px`) / `Full width` (`100%`) selector in **Settings -> General** with pre-paint `localStorage` persistence and cross-tab sync (#238).
+
+### Notes
+
+- Includes idempotent SQLite Schema 56 -> 57 migration (`channel_bindings.outbound_mode` empty default, `channel_delivery_state`, `channel_ops_alerts`, and automatic guardrail metadata backfill; opt-in with zero behavior change for existing legacy bindings).
+
 ## [1.5.15] - 2026-12-31
 
 ### Added

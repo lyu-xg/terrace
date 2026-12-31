@@ -69,11 +69,20 @@ func TestChoiceQueuedDuringRun(t *testing.T) {
 		t.Fatal(err)
 	}
 	queue, err := o.ListQueuePublic(c.ID)
-	if err != nil || len(queue) != 1 || queue[0].ChoiceRequestID != id || queue[0].Content != "Chart" {
+	if err != nil || len(queue) != 1 || !queue[0].IsRequestReply || queue[0].ChoiceRequestID != id || queue[0].Content != "Chart" {
 		t.Fatal(queue, err)
+	}
+	if _, err = o.UpdateQueuedItem(t.Context(), c.ID, queue[0].ID, "Changed"); !errors.Is(err, ErrQueueNotFound) {
+		t.Fatal("edit", err)
+	}
+	if _, err = o.DeleteQueuedItem(t.Context(), c.ID, queue[0].ID); !errors.Is(err, ErrQueueNotFound) {
+		t.Fatal("delete", err)
 	}
 	run.finish <- "Ready"
 	next := receive(t, driver.runs)
+	if !strings.HasPrefix(next.request.Prompt, "Chart\n") || !strings.Contains(next.request.Prompt, id) {
+		t.Fatal(next.request.Prompt)
+	}
 	next.finish <- "Done"
 	waitIdle(t, o, c.ID)
 }
@@ -271,4 +280,188 @@ func TestNativeSteerSupersedesChoiceSummary(t *testing.T) {
 	if err != nil || thread.PendingRequest != nil || thread.LastSummary != "Chart ready." {
 		t.Fatalf("stale summary after native steer: %+v, %v", thread, err)
 	}
+}
+
+func checkChoiceSteer(t *testing.T, o *Orchestrator, threadID, id, prompt string) {
+	t.Helper()
+	if !strings.HasPrefix(prompt, "[New instruction from the user]\nList\n") ||
+		!strings.Contains(prompt, "[Choice answer]\n") || !strings.Contains(prompt, id) ||
+		!strings.Contains(prompt, "Choose a format") || !strings.Contains(prompt, "opt_2") {
+		t.Fatalf("incomplete choice prompt: %q", prompt)
+	}
+	messages, err := o.store.ListMessages(threadID, 10)
+	if err != nil || len(messages) < 2 {
+		t.Fatal(messages, err)
+	}
+	answer, live := messages[len(messages)-2], messages[len(messages)-1]
+	if answer.Role != "user" || answer.Content != "List" || answer.ChoiceRequestID != id ||
+		!strings.HasPrefix(answer.HiddenContext, "[Choice answer]\n") || !strings.HasSuffix(prompt, answer.HiddenContext) ||
+		live.Role != "assistant" || live.Status != "streaming" {
+		t.Fatalf("choice split: %+v", messages)
+	}
+	if q, err := o.store.ListQueuedTurns(threadID); err != nil || len(q) != 0 {
+		t.Fatal(q, err)
+	}
+}
+
+func TestChoiceNativeSteer(t *testing.T) {
+	for _, outcome := range []string{"delivered", "unknown", "rejected"} {
+		t.Run(outcome, func(t *testing.T) {
+			o, d, driver, c, _, _ := peerFixture(t)
+			var prompt string
+			calls := 0
+			driver.steer = func(_ context.Context, _ string, text string) (bool, error) {
+				calls++
+				prompt = text
+				switch outcome {
+				case "unknown":
+					return false, model.ErrSteerDeliveryUnknown
+				case "rejected":
+					return false, errors.New("busy")
+				}
+				return true, nil
+			}
+			userSend(t, o, c.ID, "Prepare report", "auto", "started")
+			run := receive(t, driver.runs)
+			id := toolCall(t, o, c.ID, "coordinator", "ask_user", choiceArgs())["request_id"].(string)
+			for range 2 {
+				if _, err := o.AnswerChoice(t.Context(), c.ID, id, model.ChoiceAnswer{SelectedIDs: []string{"opt_2"}, AnsweredBy: "User"}); err != nil {
+					t.Fatal(err)
+				}
+			}
+			if calls != 1 {
+				t.Fatal("steer calls", calls)
+			}
+			o.mu.Lock()
+			turn := o.threads[c.ID].active
+			running := turn != nil && turn.reason == "" && turn.ctx.Err() == nil && turn.signal == ""
+			o.mu.Unlock()
+			if !running {
+				t.Fatal("choice interrupted the turn or left it waiting")
+			}
+			if outcome == "rejected" {
+				q, err := o.ListQueuePublic(c.ID)
+				if err != nil || len(q) != 1 || !q[0].IsRequestReply || q[0].ChoiceRequestID != id {
+					t.Fatal(q, err)
+				}
+				run.finish <- "Ready"
+				run = receive(t, driver.runs)
+				if !strings.HasSuffix(prompt, run.request.Prompt) {
+					t.Fatal(run.request.Prompt)
+				}
+			} else {
+				checkChoiceSteer(t, o, c.ID, id, prompt)
+			}
+			run.finish <- "List ready."
+			waitIdle(t, o, c.ID)
+			assertNoRun(t, driver)
+			thread, err := d.GetThread(c.ID)
+			if err != nil || thread.PendingRequest != nil || thread.LastSummary != "List ready." {
+				t.Fatal(thread, err)
+			}
+		})
+	}
+}
+
+func TestChoiceSteerRespectsQueueOrder(t *testing.T) {
+	o, _, driver, c, _, _ := peerFixture(t)
+	driver.steer = func(context.Context, string, string) (bool, error) {
+		t.Error("choice jumped the queue")
+		return false, nil
+	}
+	userSend(t, o, c.ID, "Prepare report", "auto", "started")
+	run := receive(t, driver.runs)
+	userSend(t, o, c.ID, "First", "queue", "queued")
+	id := toolCall(t, o, c.ID, "coordinator", "ask_user", choiceArgs())["request_id"].(string)
+	if _, err := o.AnswerChoice(t.Context(), c.ID, id, model.ChoiceAnswer{OtherText: "Chart", AnsweredBy: "User"}); err != nil {
+		t.Fatal(err)
+	}
+	for _, prefix := range []string{"First", "Chart"} {
+		run.finish <- "Ready"
+		run = receive(t, driver.runs)
+		if !strings.HasPrefix(run.request.Prompt, prefix) {
+			t.Fatal(run.request.Prompt)
+		}
+	}
+	run.finish <- "Done"
+	waitIdle(t, o, c.ID)
+	assertNoRun(t, driver)
+}
+
+func TestChoiceAnswerDuringNativeSteer(t *testing.T) {
+	o, _, driver, c, _, _ := peerFixture(t)
+	entered, release := make(chan struct{}), make(chan struct{})
+	resume := sync.OnceFunc(func() { close(release) })
+	defer resume()
+	driver.steer = func(_ context.Context, _ string, text string) (bool, error) {
+		if strings.Contains(text, "[Choice answer]") {
+			t.Error("overlapping native steers")
+			return false, nil
+		}
+		close(entered)
+		<-release
+		return true, nil
+	}
+	userSend(t, o, c.ID, "Prepare report", "auto", "started")
+	run := receive(t, driver.runs)
+	done := make(chan error, 1)
+	go func() {
+		_, err := o.SubmitUserMessage(t.Context(), c.ID, "Make it brief", "", nil, "", "", "steer")
+		done <- err
+	}()
+	receive(t, entered)
+	id := toolCall(t, o, c.ID, "coordinator", "ask_user", choiceArgs())["request_id"].(string)
+	if _, err := o.AnswerChoice(t.Context(), c.ID, id, model.ChoiceAnswer{OtherText: "Chart", AnsweredBy: "User"}); err != nil {
+		t.Fatal(err)
+	}
+	resume()
+	if err := receive(t, done); err != nil {
+		t.Fatal(err)
+	}
+	q, err := o.ListQueuePublic(c.ID)
+	if err != nil || len(q) != 1 || q[0].ChoiceRequestID != id {
+		t.Fatal(q, err)
+	}
+	run.finish <- "Ready"
+	next := receive(t, driver.runs)
+	if !strings.Contains(next.request.Prompt, id) {
+		t.Fatal(next.request.Prompt)
+	}
+	next.finish <- "Done"
+	waitIdle(t, o, c.ID)
+	assertNoRun(t, driver)
+}
+
+func TestChoiceManualPromotionAfterRuntimeSwitch(t *testing.T) {
+	o, _, driver, c, _, _ := peerFixture(t)
+	var prompt string
+	driver.steer = func(_ context.Context, _ string, text string) (bool, error) {
+		prompt = text
+		return true, nil
+	}
+	userSend(t, o, c.ID, "Prepare report", "auto", "started")
+	run := receive(t, driver.runs)
+	id := toolCall(t, o, c.ID, "coordinator", "ask_user", choiceArgs())["request_id"].(string)
+	o.mu.Lock()
+	turn := o.threads[c.ID].active
+	turn.switching = true
+	o.mu.Unlock()
+	_, err := o.AnswerChoice(t.Context(), c.ID, id, model.ChoiceAnswer{SelectedIDs: []string{"opt_2"}, AnsweredBy: "User"})
+	if err != nil || prompt != "" {
+		t.Fatal("steered during runtime switch", prompt, err)
+	}
+	o.mu.Lock()
+	turn.switching = false
+	o.mu.Unlock()
+	q, err := o.ListQueuePublic(c.ID)
+	if err != nil || len(q) != 1 || !q[0].IsRequestReply {
+		t.Fatal(q, err)
+	}
+	if _, err := o.PromoteQueuedItemToSteer(t.Context(), c.ID, q[0].ID); err != nil {
+		t.Fatal(err)
+	}
+	checkChoiceSteer(t, o, c.ID, id, prompt)
+	run.finish <- "Done"
+	waitIdle(t, o, c.ID)
+	assertNoRun(t, driver)
 }

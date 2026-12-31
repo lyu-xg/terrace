@@ -619,7 +619,7 @@ func (o *Orchestrator) startLocked(thread *model.Thread, state *threadState, inp
 				m = &v
 			}
 			var err error
-			assistant, userMessage, err = o.store.CreateChannelTurn(model.Message{ThreadID: thread.ID, Role: "assistant", Status: "streaming", AuthorLabel: thread.Driver + ":" + thread.Model, ChannelOrigin: input.origin.Inherit(), Cause: input.cause}, m, input.queueIDs, input.updateIDs)
+			assistant, userMessage, err = o.store.CreateChannelTurn(model.Message{ThreadID: thread.ID, Role: "assistant", Status: "streaming", AuthorLabel: model.AssistantAuthorLabel(thread.Driver, thread.Model), ChannelOrigin: input.origin.Inherit(), Cause: input.cause}, m, input.queueIDs, input.updateIDs)
 			if err != nil {
 				return err
 			}

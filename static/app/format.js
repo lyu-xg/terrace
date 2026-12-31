@@ -146,7 +146,12 @@ import { API, i18n, tr } from "./state.js";
     return [warning, tr("quota.notice", { primary: label(note.limited), when, action })].filter(Boolean).join(" ");
   }
 
+  function displayAuthorLabel(message) {
+    const label = message?.author_label || "";
+    return message?.role === "assistant" ? label.trimEnd().replace(/:+$/, "") : label;
+  }
+
 export {
-  runtimeNotice, apiJson, fmtTokens, fmtBytes, shortTime, fullTime, formatRelativeTime, localDateKey,
+  displayAuthorLabel, runtimeNotice, apiJson, fmtTokens, fmtBytes, shortTime, fullTime, formatRelativeTime, localDateKey,
   formatDateDividerLabel, buildDateDivider,
 };

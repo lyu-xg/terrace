@@ -176,7 +176,7 @@ func (d *Database) BeginChatTurn(t model.ChatThread, input model.Message, queued
 		if err != nil {
 			return start, err
 		}
-		assistant, err := createMessage(tx, model.Message{ThreadID: t.ID, Role: "assistant", AuthorLabel: t.Driver + ":" + t.Model, Status: "streaming"}, nil)
+		assistant, err := createMessage(tx, model.Message{ThreadID: t.ID, Role: "assistant", AuthorLabel: model.AssistantAuthorLabel(t.Driver, t.Model), Status: "streaming"}, nil)
 		if err != nil {
 			return start, err
 		}

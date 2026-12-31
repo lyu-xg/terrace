@@ -6,7 +6,7 @@ import {
 import { applyNoAutofillAttrs, focusConversation } from "./panes.js";
 import { unescapeLinkLabel, renderMarkdown, renderMessageMarkdown, toast } from "./markdown.js";
 import { releaseStoredDraft } from "./storage.js";
-import { shortTime, fullTime, formatRelativeTime } from "./format.js";
+import { displayAuthorLabel, shortTime, fullTime, formatRelativeTime } from "./format.js";
 import { getActiveThread } from "./sidebar-threads.js";
 import { canForkCoordinator, forkCoordinator } from "./thread-modals.js";
 import { firstLinePreview } from "./chat-header.js";
@@ -200,7 +200,7 @@ import { canQuickReply, sendQuickReply, canExplainMessage, explainInWorker, EXPL
   function replyAuthorLabel(pane, message) {
     if (!message) return "";
     if (message.role === "user") return message.author_label || state.user || tr("reply.you");
-    if (message.author_label) return message.author_label;
+    if (message.author_label) return displayAuthorLabel(message);
     if (message.role === "assistant") {
       const thread = getActiveThread(pane);
       return thread?.role === "coordinator" ? tr("sidebar.coordinator") : tr("msg.workerFallbackTitle");
@@ -807,7 +807,7 @@ import { canQuickReply, sendQuickReply, canExplainMessage, explainInWorker, EXPL
     if (message.role === "assistant" && message.author_label) {
       const authorEl = document.createElement("span");
       authorEl.className = "msg-hover-author";
-      authorEl.textContent = state.appMode === "chat" ? message.author_label.replace(/:$/, "") : message.author_label;
+      authorEl.textContent = displayAuthorLabel(message);
       metaInfo.appendChild(authorEl);
     }
     footer.appendChild(metaInfo);

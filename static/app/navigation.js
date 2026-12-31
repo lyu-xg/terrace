@@ -18,7 +18,7 @@ import {
   writeLocal, readPreference, writePreference, readDraft, cleanupPendingUploadsForThread, readThreadCache,
   cacheThreadMessages, scheduleBootSnapshotSave,
 } from "./storage.js";
-import { apiJson } from "./format.js";
+import { apiJson, displayAuthorLabel } from "./format.js";
 import { renderLoadStatus, showThreadSkeleton } from "./loading.js";
 import { displayProjectId, renderProjectPicker } from "./projects.js";
 import {
@@ -165,7 +165,7 @@ import { setNotesFront } from "./notes-pane.js";
                 button.className = "thread-item quickjump-message";
                 button.id = `quickjump-message-${hit.message_id}`;
                 button.dataset.messageId = hit.message_id;
-                const title = [hit.thread_title, hit.author_label, hit.thread_status === "resolved" && statusLabel(hit.thread_status)]
+                const title = [hit.thread_title, displayAuthorLabel(hit), hit.thread_status === "resolved" && statusLabel(hit.thread_status)]
                   .filter(Boolean).join(" · ");
                 button.innerHTML = `<span class="thread-name">${escHtml(title)}</span>
                   <span class="quickjump-snippet">${escHtml(hit.snippet)}</span>`;
@@ -225,7 +225,7 @@ import { setNotesFront } from "./notes-pane.js";
             button.dataset.globalMessageId = hit.message_id;
             button.dataset.threadId = hit.thread_id;
             button.dataset.projectId = hit.project_id;
-            const title = [hit.thread_title, hit.author_label, hit.thread_status === "resolved" && statusLabel(hit.thread_status)]
+            const title = [hit.thread_title, displayAuthorLabel(hit), hit.thread_status === "resolved" && statusLabel(hit.thread_status)]
               .filter(Boolean).join(" · ");
             button.innerHTML = `<span class="quickjump-row-head">
                 <span class="thread-name">${escHtml(title)}</span>

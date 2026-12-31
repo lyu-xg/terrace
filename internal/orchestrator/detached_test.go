@@ -724,3 +724,63 @@ func TestUsageAgyDirectAndDetached(t *testing.T) {
 		})
 	}
 }
+
+func TestChoiceDetachedNativeSteer(t *testing.T) {
+	for _, outcome := range []string{"delivered", "unknown", "rejected"} {
+		t.Run(outcome, func(t *testing.T) {
+			o, store, driver, c, _, _ := peerFixture(t)
+			_, id, files := detachedFixtureFiles(t)
+			record := model.DetachedTurn{MessageID: id, ThreadID: c.ID, NativeSteer: true,
+				ControlPath: files.ControlPath(), SpoolPath: files.SpoolPath(), State: "{}"}
+			cause := model.NewRoutingCause()
+			live, _, err := store.CreateDetachedMessage(model.Message{
+				ID: id, ThreadID: c.ID, Role: "assistant", Status: "streaming", Cause: cause,
+			}, record, nil, nil)
+			if err != nil {
+				t.Fatal(err)
+			}
+			d := &detachedTurn{started: true, record: record, files: files,
+				snapshot: detachedState{Driver: c.Driver, Model: c.Model, Effort: c.Effort, Cause: cause}}
+			ctx, cancel := context.WithCancel(t.Context())
+			defer cancel()
+			turn := &activeTurn{ctx: ctx, cancel: cancel, input: turnInput{cause: cause}, live: live, recorded: true, detached: d}
+			o.mu.Lock()
+			state := o.stateLocked(c.ID)
+			state.active = turn
+			o.mu.Unlock()
+			defer func() {
+				o.mu.Lock()
+				delete(o.threads, c.ID)
+				o.mu.Unlock()
+			}()
+
+			req := toolCall(t, o, c.ID, "coordinator", "ask_user", choiceArgs())["request_id"].(string)
+			if _, err := o.AnswerChoice(t.Context(), c.ID, req, model.ChoiceAnswer{SelectedIDs: []string{"opt_2"}, AnsweredBy: "User"}); err != nil {
+				t.Fatal(err)
+			}
+			queueID := d.snapshot.NativeID
+			prompt, err := os.ReadFile(filepath.Join(files.ControlPath(), "steer-"+queueID))
+			if err != nil || d.steerWait == nil || !d.snapshot.SoftOnly || d.snapshot.Signal != "" {
+				t.Fatal("missing detached choice steer", queueID, err)
+			}
+			o.mu.Lock()
+			err = o.checkpointDetachedLocked(*c, turn, runner.Record{Seq: 1, Steer: &runner.SteerResult{
+				ID: queueID, Delivered: outcome == "delivered", Indeterminate: outcome == "unknown",
+			}}, 1)
+			o.mu.Unlock()
+			if err != nil || d.steerWait != nil || d.snapshot.NativeID != "" || d.snapshot.SoftOnly ||
+				turn.signal != "" || turn.reason != "" || ctx.Err() != nil || len(state.steers) != 0 {
+				t.Fatal("detached steer did not settle cleanly", err, turn.reason)
+			}
+			if outcome == "rejected" {
+				q, err := o.ListQueuePublic(c.ID)
+				if err != nil || len(q) != 1 || !q[0].IsRequestReply || q[0].ChoiceRequestID != req {
+					t.Fatal(q, err)
+				}
+			} else {
+				checkChoiceSteer(t, o, c.ID, req, string(prompt))
+			}
+			assertNoRun(t, driver)
+		})
+	}
+}

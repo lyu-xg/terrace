@@ -95,13 +95,14 @@ func (o *Orchestrator) AnswerChoice(ctx context.Context, threadID, requestID str
 	if state := o.threads[threadID]; state != nil && state.settling != nil {
 		return nil, ErrOpenRequest
 	}
-	req, changed, err := o.store.AnswerChoiceRequest(threadID, requestID, a)
-	if err != nil || !changed {
+	req, queueID, err := o.store.AnswerChoiceRequest(threadID, requestID, a)
+	if err != nil || queueID == "" {
 		return req, err
 	}
 	state := o.stateLocked(threadID)
 	defer o.pruneLocked(threadID, state)
 	state.unpauseLocked()
+	clearChoiceSignalLocked(state, req)
 	t.PendingRequest = nil
 	if t.Status == "waiting_user" {
 		t.Status = "idle"
@@ -114,6 +115,21 @@ func (o *Orchestrator) AnswerChoice(ctx context.Context, threadID, requestID str
 		if started {
 			return req, nil
 		}
+	} else if steerWaitLocked(state) == nil && len(state.steers) == 0 && !state.paused {
+		// Never jump an older input or wait for a previous steer. The answer is
+		// already durable, so a failed attempt must not invite resubmission.
+		item, err := o.store.PeekNextQueuedTurn(threadID)
+		if err == nil && item != nil && item.ID == queueID && item.ChoiceRequestID == req.ID {
+			var input turnInput
+			input, err = o.queueInput([]model.QueuedTurn{*item})
+			if err == nil {
+				_, err = o.stageSteerLocked(ctx, t, state, item, input)
+				if err == nil {
+					return req, nil
+				}
+			}
+		}
+		logTurnError(threadID, "steer choice answer", err)
 	}
 	o.publishQueueLocked(t)
 	return req, nil

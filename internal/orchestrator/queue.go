@@ -323,7 +323,7 @@ func publicQueueItem(item *model.QueuedTurn) model.PublicQueuedTurn {
 		ChannelOrigin: item.ChannelOrigin, AuthorLabel: item.AuthorLabel, SenderRole: item.SenderRole,
 		Driver: item.Driver, Model: item.Model, Effort: item.Effort, EffortSet: item.EffortSet,
 		Mode: item.Mode, CreatedAt: item.CreatedAt,
-		IsRequestReply: item.RequestID != "", ChoiceRequestID: item.ChoiceRequestID,
+		IsRequestReply: item.RequestID != "" || item.ChoiceRequestID != "", ChoiceRequestID: item.ChoiceRequestID,
 	}
 }
 
@@ -412,15 +412,19 @@ func isChoiceReply(request *model.ThreadRequest, input turnInput) bool {
 	return request.NeedsUserInput() && request.Choice != nil && input.senderRole == "user" && !input.origin.FromChat()
 }
 
-// A native steer keeps the asking turn alive. Once its choice is dismissed,
+// A native steer keeps the asking turn alive. Once its choice is closed,
 // let the final reply replace the question in the thread summary.
-func (o *Orchestrator) choiceSupersededLocked(state *threadState, req *model.ThreadRequest) {
+func clearChoiceSignalLocked(state *threadState, req *model.ThreadRequest) {
 	if state != nil && state.active != nil {
 		turn := state.active
 		if turn.signal == "needs_user" && turn.live != nil && turn.live.ID == req.SourceMessageID {
 			turn.signal = ""
 		}
 	}
+}
+
+func (o *Orchestrator) choiceSupersededLocked(state *threadState, req *model.ThreadRequest) {
+	clearChoiceSignalLocked(state, req)
 	o.publishDismissedChoice(req, model.ChoiceSuperseded)
 }
 
@@ -527,7 +531,7 @@ func (o *Orchestrator) queuedItemLocked(threadID, queueID string) (*model.Queued
 // Signed inputs may be promoted intact, but never edited or deleted here.
 func (o *Orchestrator) mutableQueueItemLocked(threadID, queueID string) (*model.QueuedTurn, error) {
 	item, err := o.queuedItemLocked(threadID, queueID)
-	if err == nil && item.Cause.IsExternal() {
+	if err == nil && (item.ChoiceRequestID != "" || item.Cause.IsExternal()) {
 		err = ErrQueueNotFound
 	}
 	return item, err
@@ -755,7 +759,7 @@ func (o *Orchestrator) stageSteer(ctx context.Context, thread *model.Thread, sta
 		// Promotion already has a durable input. Verify it belongs to the
 		// Web user before releasing a choice, just as for a fresh steer.
 		if req := thread.PendingRequest; req.NeedsUserInput() && req.Choice != nil {
-			if !isChoiceReply(req, input) || input.origin != nil || input.cause.IsExternal() {
+			if item.ChoiceRequestID != "" || !isChoiceReply(req, input) || input.origin != nil || input.cause.IsExternal() {
 				return nil, ErrOpenRequest
 			}
 			thread, err = o.store.FinishPendingRequest(thread.ID, req.ID, "dismissed", "idle", model.ChoiceSuperseded)
@@ -851,8 +855,11 @@ func (o *Orchestrator) stageSteerLocked(ctx context.Context, thread *model.Threa
 			}
 		}
 	}
+	// A completed choice can be promoted intact, but a rejection must
+	// leave it in FIFO order without interrupting the asking turn.
+	softOnly := item.ChoiceRequestID != ""
 	if allowNative && d != nil {
-		d.snapshot.NativeID = item.ID
+		d.snapshot.NativeID, d.snapshot.SoftOnly = item.ID, softOnly
 		if err := o.saveDetachedStateLocked(turn, state.steers); err == nil {
 			err = o.sendPendingSteerLocked(*thread, turn)
 			if err == nil {
@@ -863,7 +870,13 @@ func (o *Orchestrator) stageSteerLocked(ctx context.Context, thread *model.Threa
 		} else {
 			logTurnError(thread.ID, "persist detached native steer", err)
 		}
-		d.snapshot.NativeID = ""
+		d.snapshot.NativeID, d.snapshot.SoftOnly = "", false
+		if softOnly {
+			logTurnError(thread.ID, "clear detached choice steer", o.saveDetachedStateLocked(turn, state.steers))
+		}
+	}
+	if softOnly && (!allowNative || d != nil) {
+		return o.turnResultLocked(thread, "queued", item, true), nil
 	}
 	state.steers = append(state.steers, item.ID)
 	var deliveredMsg *model.Message
@@ -887,10 +900,13 @@ func (o *Orchestrator) stageSteerLocked(ctx context.Context, thread *model.Threa
 		// Once written, an unconfirmed input belongs to the failed turn.
 		// Replaying it on a fresh turn could execute the correction twice.
 		unknown := errors.Is(steerErr, model.ErrSteerDeliveryUnknown)
+		if delivered || unknown || softOnly {
+			// A soft rejection releases the reservation back to the normal queue.
+			state.steers = state.steers[1:]
+		}
 		if delivered || unknown {
 			input.queueIDs = []string{item.ID}
 			turn.input.notify = input.notify
-			state.steers = state.steers[1:]
 			state.delivered = &input
 			if deliveredMsg, err = o.recoverDeliveredLocked(thread, state); err != nil {
 				if deliveredMsg, err = o.recoverDeliveredLocked(thread, state); err != nil {
@@ -902,6 +918,9 @@ func (o *Orchestrator) stageSteerLocked(ctx context.Context, thread *model.Threa
 		}
 		if unknown {
 			return nil, steerErr
+		}
+		if softOnly && !delivered {
+			return o.turnResultLocked(thread, "queued", item, true), nil
 		}
 		if state.paused || state.settling != nil || o.closed || (turn.reason != "" && turn.reason != "steer") {
 			state.steers = nil

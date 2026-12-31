@@ -230,7 +230,7 @@ type Store interface {
 	ListThreadApprovals(threadID string) ([]Approval, error)
 	ListThreadChoices(threadID string) ([]ThreadRequest, error)
 	CreateChoiceRequest(req ThreadRequest) (*Thread, error)
-	AnswerChoiceRequest(threadID, requestID string, answer ChoiceAnswer) (*ThreadRequest, bool, error)
+	AnswerChoiceRequest(threadID, requestID string, answer ChoiceAnswer) (*ThreadRequest, string, error)
 	ListApprovalRules(projectID string) ([]ApprovalRule, error)
 	CreateApprovalRule(rule ApprovalRule, actor ApprovalActor) (*ApprovalRule, error)
 	RevokeApprovalRule(projectID, ruleID string, actor ApprovalActor) (*ApprovalRule, error)

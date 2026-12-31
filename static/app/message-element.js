@@ -7,7 +7,7 @@ import {
 } from "./state.js";
 import { statusLabel, syncThreadStatusDot } from "./thread-status.js";
 import { downloadLink, getThreadLookup, threadRefInfo, renderMarkdown, renderMessageMarkdown, toast } from "./markdown.js";
-import { fmtBytes, shortTime, runtimeNotice } from "./format.js";
+import { displayAuthorLabel, fmtBytes, shortTime, runtimeNotice } from "./format.js";
 import { openCrossProjectThread } from "./sidebar-threads.js";
 import { resolveDisplayProjectColor, hashProjectColor, normalizeProjectColor, setProjectColor } from "./projects.js";
 import { messageApprovals, appendMessageApprovals } from "./approvals.js";
@@ -538,7 +538,7 @@ import { preview } from "./boot.js";
     const isOutbound = m.role === "channel_outbound";
     const outbound = isOutbound || m.role === "assistant" ? m.channel_origin?.outbound : null;
     if (outbound?.mode === "silent") wrap.classList.add("is-channel-silent");
-    const author = outbound && m.role === "assistant" ? m.author_label?.replace(/:$/, "") : m.author_label;
+    const author = displayAuthorLabel(m);
     const showVisibleMeta = forwarded || Boolean(source || outbound) || isOutbound || m.role === "system";
     if (showVisibleMeta) wrap.classList.add("has-visible-meta");
     const meta = document.createElement("div");

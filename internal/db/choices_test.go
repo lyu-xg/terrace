@@ -75,15 +75,15 @@ func TestChoiceUpgradeRetryAndAtomicAnswer(t *testing.T) {
 	_, err = d.conn.Exec("DROP TRIGGER fail_insert")
 	check(t, err)
 	var wg sync.WaitGroup
-	wins := make(chan bool, 4)
+	wins := make(chan string, 4)
 	for range 4 {
 		wg.Go(func() {
-			_, changed, err := d.AnswerChoiceRequest(c.ID, id, a)
+			_, queueID, err := d.AnswerChoiceRequest(c.ID, id, a)
 			if err != nil {
 				t.Error(err)
 			}
-			if changed {
-				wins <- true
+			if queueID != "" {
+				wins <- queueID
 			}
 		})
 	}
@@ -96,6 +96,7 @@ func TestChoiceUpgradeRetryAndAtomicAnswer(t *testing.T) {
 	check(t, err)
 	equal(t, len(items), 1)
 	q := items[0]
+	equal(t, q.ID, <-wins)
 	equal(t, q.RequestID, "")
 	equal(t, q.ChoiceRequestID, id)
 	equal(t, q.Content, "Grid")

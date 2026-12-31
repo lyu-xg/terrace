@@ -8364,11 +8364,15 @@ assert.equal(excerpt("An earlier paragraph.\n\nOkay, let me compare the [two opt
   "compare the two options");
 assert.equal(excerpt("Wait, check *both* layouts; First, review \x60sample.md\x60 carefully. More"),
   "review sample.md carefully");
-assert.equal(excerpt("Hmm, Comparing the two layouts, with"), "Comparing the two layouts");
-assert.equal(excerpt("好的，让我先比较两种不同的拼接方式，接着"), "比较两种不同的拼接方式");
+assert.equal(excerpt("Hmm, Comparing the two layouts, with"), "Comparing the two layouts, with");
+assert.equal(excerpt("好的，让我先比较两种不同的拼接方式，接着"), "比较两种不同的拼接方式，接着");
 assert.equal(excerpt("先找出两个版本之间的区别。嗯，再检查日期与记录是否一致。对！"), "再检查日期与记录是否一致");
-assert.equal(excerpt("检查".repeat(30)), "检查".repeat(16) + "检…");
-assert.equal(excerpt("Testing ".repeat(12)), "Testing ".repeat(8).trim() + "…");
+assert.equal(excerpt("Review: two paths"), "");
+assert.equal(excerpt("Review: both paths"), "Review: both paths");
+assert.equal(excerpt("检查".repeat(40)), "检查".repeat(40));
+assert.equal(excerpt("检查".repeat(41)), "检查".repeat(39) + "检…");
+assert.equal(excerpt("Testing ".repeat(19) + "complete"), "Testing ".repeat(19) + "complete");
+assert.equal(excerpt("Testing ".repeat(19) + "incomplete"), "Testing ".repeat(19).trim() + "…");
 assert.equal(fns.extractThinkingExcerpt({thinking: "**Legacy heading**"}), "Legacy heading");
 assert.equal(fns.extractThinkingExcerpt({thinking: "**Legacy heading**", work_trace: [
   {kind:"thinking",text:"**Original heading**"}, {kind:"thinking",text:"## Latest heading"},
@@ -8471,10 +8475,14 @@ console.log("LIVE_WORK_TRACE_LOGIC_OK");
 
     def test_live_status_indicator_fits_rotating_stars(self) -> None:
         css = frontend_source("css")
-        for selector in (".work-stars", ".work-status-indicator"):
+        live = css.split(".activity-fold.is-live > summary {", 1)[1].split("}", 1)[0]
+        self.assertIn("font-size: calc(var(--fs-body) - 0.5px);", live)
+        self.assertIn("color: var(--text-secondary);", live)
+        for selector, size in ((".work-stars", 22), (".work-status-indicator", 22),
+                               (".work-status-tool-ico svg.ico.work-tool-svg", 16)):
             rule = css.split(selector + " {", 1)[1].split("}", 1)[0]
-            self.assertIn("width: 20px;", rule)
-            self.assertIn("height: 20px;", rule)
+            self.assertIn(f"width: {size}px;", rule)
+            self.assertIn(f"height: {size}px;", rule)
 
     def test_live_status_capsule_orb_and_motion_contract(self) -> None:
         """Verify shared gooey orb filter, capsule CSS, phase/elapsed separation, quiet waiting, and reduced-motion."""

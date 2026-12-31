@@ -51,6 +51,9 @@ func (d *piDriver) RunTurn(ctx context.Context, req model.TurnRequest, emit func
 	if err := os.MkdirAll(sessionDir, 0700); err != nil {
 		return err
 	}
+	if req.Sandbox != nil && req.Sandbox.PersistentSession {
+		sessionDir = filepath.Join(req.Sandbox.Home, ".pi", "agent", "sessions")
+	}
 	turnDir, err := os.MkdirTemp(req.CtxDir, "pi-turn-")
 	if err != nil {
 		return err
@@ -122,7 +125,7 @@ func (d *piDriver) RunTurn(ctx context.Context, req model.TurnRequest, emit func
 	cmd.Dir, cmd.Stdin = req.Workdir, input
 	stream := piStream{turnStream: turnStream{emit: emit, token: req.MCPToken}, rpc: rpc}
 	var initialWrite <-chan error
-	result, runErr := runCLI(runCtx, cmd, req.StartProcessGroup, func(cmd *exec.Cmd) {
+	result, runErr := runTurnCLI(runCtx, cmd, req, func(cmd *exec.Cmd) {
 		_ = input.Close()
 		initialWrite = rpc.start(prompt)
 		if req.OnProcess != nil {

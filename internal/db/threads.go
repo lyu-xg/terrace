@@ -576,6 +576,9 @@ func (d *Database) DeleteThread(threadID string) (bool, error) {
 		if bound {
 			return false, model.ErrCoordinatorInUse
 		}
+		if _, err := tx.Exec("UPDATE channel_bindings SET thread_id=NULL WHERE thread_id=? AND disabled_at!=''", threadID); err != nil {
+			return false, err
+		}
 		deleted, err := affected(tx.Exec("DELETE FROM threads WHERE id=? AND role!='chat' AND is_default=0", threadID))
 		if err != nil || !deleted {
 			return deleted, err

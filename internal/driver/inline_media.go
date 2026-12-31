@@ -57,6 +57,11 @@ func inlineMedia(req model.TurnRequest, remaining int) (string, []inlineImage) {
 		}
 		limit := min(inlineImageBudget, remaining/4/count*3)
 		count--
+		// The supervisor encodes inline images before entering the namespace.
+		// Preserve guest paths for CLIs that open the attachment themselves.
+		if s := req.Sandbox; s != nil && s.AttachmentDir != "" && filepath.IsLocal(att.ID) && filepath.Base(att.ID) == att.ID {
+			att.FilePath = filepath.Join(s.AttachmentDir, att.ID)
+		}
 		img, reason := prepareInlineImage(att, limit)
 		if reason != "" {
 			// Never include OS errors: they can contain the host path.

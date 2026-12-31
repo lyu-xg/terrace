@@ -26,7 +26,7 @@ func (w *logTail) Write(p []byte) (int, error) {
 }
 
 func RunBranchCheck(ctx context.Context, dir, head, command string, policy *model.ExecutionPolicy) (status, summary, output string) {
-	if err := policy.Validate(); err != nil {
+	if err := policy.ValidateLocalExecution(); err != nil {
 		return "unknown", err.Error(), ""
 	}
 	if !matchesCleanHead(dir, head) {

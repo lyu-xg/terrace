@@ -187,3 +187,26 @@ func TestRunnerSpoolRetention(t *testing.T) {
 		t.Fatalf("active spool removed: %v", err)
 	}
 }
+
+func TestSweepOrphanAttachments(t *testing.T) {
+	dir := t.TempDir()
+	m, err := runner.New(dir, "", "test", Lease)
+	if err != nil {
+		t.Fatal(err)
+	}
+	active, orphan := testLocalTurn(t, m), testLocalTurn(t, m)
+	c := client{RunOptions: RunOptions{Dir: dir}, manager: m, turns: map[string]*localTurn{active.offer.TurnID: active}}
+	for _, turn := range []*localTurn{active, orphan} {
+		turn.attachmentDir = c.attachmentDir(turn.offer.TurnID)
+		if err := os.MkdirAll(turn.attachmentDir, 0700); err != nil {
+			t.Fatal(err)
+		}
+	}
+	c.sweepSpools()
+	if _, err := os.Stat(orphan.attachmentDir); !os.IsNotExist(err) {
+		t.Fatal("orphaned attachments retained")
+	}
+	if _, err := os.Stat(active.attachmentDir); err != nil {
+		t.Fatal(err)
+	}
+}

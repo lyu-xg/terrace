@@ -56,6 +56,11 @@ func (m *Manager) PrepareWorktree(sourceDir, worktreeDir, branch string, copyPat
 	if err := policy.Validate(); err != nil {
 		return err
 	}
+	if strings.TrimSpace(setupCommand) != "" {
+		if err := policy.ValidateLocalExecution(); err != nil {
+			return err
+		}
+	}
 	if len(copyPaths) != 0 {
 		if err := copyWorktreeFiles(sourceDir, worktreeDir, copyPaths); err != nil {
 			return err

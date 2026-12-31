@@ -417,7 +417,7 @@ func (o *Orchestrator) releaseReservedTurnLocked(thread *model.Thread, state *th
 		return
 	}
 	if mayResume && !state.paused && state.settling == nil {
-		if thread.BridgeID != "" && turn.reason == "steer" {
+		if (thread.BridgeID != "" || turn.execPolicy.RequiresBridge()) && turn.reason == "steer" {
 			// The original prompt was never accepted. Reuse the normal steer
 			// grouping rules to combine only inputs with compatible authority.
 			state.steers = append(slices.Clone(turn.input.queueIDs), steers...)
@@ -488,75 +488,13 @@ func (o *Orchestrator) invokeDriver(thread model.Thread, turn *activeTurn, strea
 	if turn.input.taskAttempt != "" && thread.ReadOnly() {
 		extraDirs = nil
 	}
-	svp := turn.input.canReadSVP(&thread)
-	if scheduled && !svp {
-		return errors.New("scheduled briefing requires an active SVP")
+	request, err := o.turnRequest(thread, turn, turn.input, systemContext, intent, turnSnapshot, headlessCoord)
+	if err != nil {
+		return err
 	}
-	if svp {
-		systemContext += svpGuidance
-	}
-	input := turn.input
-	if turn.switching || turn.history != "" {
-		input.snapshot = nil
-	}
-	request := model.TurnRequest{
-		SVP:           svp,
-		CanForwardAsk: thread.IsDefault && turn.input.peer != nil && !turn.input.peer.Notify && turn.input.peer.ReplyID == "",
-		ChannelBound:  thread.Role == "coordinator" && thread.ChannelMode != "" && !turn.input.cause.IsExternal(),
-		ProjectID:     project.ID, ThreadID: thread.ID, Role: thread.Role, Model: thread.Model, Effort: thread.Effort,
-		Workdir: thread.Workdir, ExtraDirs: extraDirs,
-		Prompt:        turn.input.prefix + turnPrompt(turn.input),
-		TurnContext:   turnContext(input, thread, intent, headlessCoord, turnSnapshot) + turn.history,
-		SystemContext: systemContext, RemoteSessionID: thread.RemoteSessionID,
-		CtxDir: ctxDir, HubSock: o.dirs.HubSockPath, MCPBridgeCmd: slices.Clone(o.mcpBridgeCmd),
-		Attachments: turn.input.attachments, ScheduledBrief: scheduled, Scheduled: turn.input.scheduledKind(),
-		ReadOnly:         thread.ReadOnly(),
-		FederationTools:  !turn.input.cause.IsExternal() && o.hasFederationLinks(&thread),
-		ExternalReadOnly: turn.input.externalReadOnly(),
-	}
-	if request.ExternalReadOnly {
-		request.RemoteSessionID = ""
-		request.ExtraDirs = nil
-		request.Attachments = nil
-		request.TurnContext = turnContext(turn.input, thread, "", false, "")
-	}
-	if scheduled {
-		// Do not pass workspace instructions, conversation history or attachments
-		// to an unattended turn. Its only data source is the reporting tools.
-		request.SystemContext = svpGuidance + "\nUse only svp_overview and svp_detail. Never read files or contact anyone during this briefing."
-		request.TurnContext = dailyBrief
-		request.Prompt = turn.input.prompt
-		request.RemoteSessionID = ""
-		request.ExtraDirs = nil
-		request.Attachments = nil
-	}
-	if request.ExternalReadOnly || scheduled || thread.ChannelMode == "" {
-		turn.outboundSeenSeq = 0
-	} else {
-		quotes, err := o.quotedOutbound(thread.ID, turn.input.origin)
-		if err != nil {
-			return err
-		}
-		quotes = slices.DeleteFunc(quotes, func(m model.Message) bool { return turn.historyIDs[m.ID] })
-		var window model.ChannelOutboundWindow
-		if turn.history == "" {
-			window, err = o.store.ListUnseenChannelOutbound(thread.ID, turn.live.ID, thread.HistoryAfter, outboundContextLimit)
-			if err != nil {
-				return err
-			}
-			turn.outboundSeenSeq = 0
-			// A historical quote alone never advances the watermark.
-			if len(window.Rows) > 0 {
-				turn.outboundSeenSeq = window.Rows[0].Sequence
-			}
-		}
-		context, included, truncated := outboundContext(window, quotes)
-		request.TurnContext += context
-		if truncated > 0 {
-			slog.Info("channel outbound context truncated", "thread_id", thread.ID,
-				"outbound_seen_seq", window.SeenSeq, "unseen_total", window.Total,
-				"included", included, "truncated_rows", truncated)
-		}
+	request.CtxDir, request.HubSock, request.MCPBridgeCmd = ctxDir, o.dirs.HubSockPath, slices.Clone(o.mcpBridgeCmd)
+	if !request.ExternalReadOnly && !scheduled {
+		request.ExtraDirs = extraDirs
 	}
 	if preparer, ok := driver.(interface{ PrepareTurn(*model.TurnRequest) }); ok {
 		preparer.PrepareTurn(&request)
@@ -570,6 +508,10 @@ func (o *Orchestrator) invokeDriver(thread model.Thread, turn *activeTurn, strea
 	// A slow model lookup must not launch with a superseded policy.
 	policy, err := o.executionPolicy(thread, turn.input.origin)
 	if err != nil {
+		o.mu.Unlock()
+		return err
+	}
+	if err := policy.ValidateLocalExecution(); err != nil {
 		o.mu.Unlock()
 		return err
 	}
@@ -1732,4 +1674,83 @@ func (o *Orchestrator) stageWorkerReportLocked(thread model.Thread, turn *active
 	}
 	outcome.reportReady = true
 	return nil
+}
+
+// turnRequest derives permissions and visible context from the same server
+// state for both local drivers and authenticated bridge offers.
+func (o *Orchestrator) turnRequest(thread model.Thread, turn *activeTurn, in turnInput, systemContext, intent, turnSnapshot string, headlessCoord bool) (model.TurnRequest, error) {
+	scheduled := in.scheduledKind() == model.ScheduledBrief
+	svp := in.canReadSVP(&thread)
+	if scheduled && !svp {
+		return model.TurnRequest{}, errors.New("scheduled briefing requires an active SVP")
+	}
+	if svp {
+		systemContext += svpGuidance
+	}
+	input := in
+	if turn.switching || turn.history != "" {
+		input.snapshot = nil
+	}
+	request := model.TurnRequest{
+		SVP:           svp,
+		CanForwardAsk: thread.IsDefault && in.peer != nil && !in.peer.Notify && in.peer.ReplyID == "",
+		ChannelBound:  thread.Role == "coordinator" && thread.ChannelMode != "" && !in.cause.IsExternal(),
+		ProjectID:     thread.ProjectID, ThreadID: thread.ID, Role: thread.Role, Model: thread.Model, Effort: thread.Effort,
+		Workdir:       thread.Workdir,
+		Prompt:        in.prefix + turnPrompt(in),
+		TurnContext:   turnContext(input, thread, intent, headlessCoord, turnSnapshot) + turn.history,
+		SystemContext: systemContext, RemoteSessionID: thread.RemoteSessionID,
+		Attachments: in.attachments, ScheduledBrief: scheduled, Scheduled: in.scheduledKind(),
+		ReadOnly:         thread.ReadOnly(),
+		FederationTools:  !in.cause.IsExternal() && o.hasFederationLinks(&thread),
+		ExternalReadOnly: in.externalReadOnly(),
+	}
+	if request.ExternalReadOnly {
+		request.RemoteSessionID = ""
+		request.Attachments = nil
+		request.TurnContext = turnContext(in, thread, "", false, "")
+	}
+	if scheduled {
+		// Do not pass workspace instructions, conversation history or attachments
+		// to an unattended turn. Its only data source is the reporting tools.
+		request.SystemContext = scheduledBriefSystem
+		request.TurnContext = dailyBrief
+		request.Prompt = in.prompt
+		request.RemoteSessionID = ""
+		request.Attachments = nil
+	}
+	if request.ExternalReadOnly || scheduled || thread.ChannelMode == "" {
+		turn.outboundSeenSeq = 0
+	} else {
+		quotes, err := o.quotedOutbound(thread.ID, in.origin)
+		if err != nil {
+			return model.TurnRequest{}, err
+		}
+		quotes = slices.DeleteFunc(quotes, func(m model.Message) bool { return turn.historyIDs[m.ID] })
+		var window model.ChannelOutboundWindow
+		if turn.history == "" {
+			before := ""
+			if turn.live != nil {
+				before = turn.live.ID
+			}
+			window, err = o.store.ListUnseenChannelOutbound(thread.ID, before, thread.HistoryAfter, outboundContextLimit)
+			if err != nil {
+				return model.TurnRequest{}, err
+			}
+			turn.outboundSeenSeq = 0
+			// A historical quote alone never advances the watermark.
+			if len(window.Rows) > 0 {
+				turn.outboundSeenSeq = window.Rows[0].Sequence
+			}
+		}
+		context, included, truncated := outboundContext(window, quotes)
+		request.TurnContext += context
+		if truncated > 0 {
+			slog.Info("channel outbound context truncated", "thread_id", thread.ID,
+				"outbound_seen_seq", window.SeenSeq, "unseen_total", window.Total,
+				"included", included, "truncated_rows", truncated)
+		}
+	}
+
+	return request, nil
 }

@@ -104,8 +104,13 @@ func (o *Orchestrator) submit(ctx context.Context, threadID string, input turnIn
 		o.mu.Unlock()
 		return nil, err
 	}
-	if thread.BridgeID != "" {
-		b, e := o.ThreadBridge(thread.ID)
+	policy, err := o.executionPolicy(*thread, input.origin)
+	if err != nil {
+		o.mu.Unlock()
+		return nil, err
+	}
+	if thread.BridgeID != "" || policy.RequiresBridge() {
+		b, e := o.executionBridge(*thread, policy)
 		if e != nil {
 			o.mu.Unlock()
 			return nil, e
@@ -790,9 +795,9 @@ func (o *Orchestrator) stageSteerLocked(ctx context.Context, thread *model.Threa
 		if !restartOwner {
 			input.cause, input.origin = turn.input.cause, turn.input.origin.Inherit()
 		}
-		if thread.BridgeID != "" && !state.active.recorded && input.driver == "" && input.model == "" {
+		if (thread.BridgeID != "" || turn.execPolicy.RequiresBridge()) && !turn.recorded && input.driver == "" && input.model == "" {
 			// An implicit runtime on a correction targets the pending offer.
-			original := state.active.input
+			original := turn.input
 			input.driver, input.model = original.driver, original.model
 			if !input.effortSet {
 				input.effort, input.effortSet = original.effort, original.effortSet

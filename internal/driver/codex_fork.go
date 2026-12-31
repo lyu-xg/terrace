@@ -14,7 +14,7 @@ import (
 // ForkSession uses a separate app-server connection. Never resume the source,
 // register a steer target, attach a project bridge or start a turn.
 func (d codexDriver) ForkSession(ctx context.Context, sessionID, workdir string, policy *model.ExecutionPolicy) (string, error) {
-	if err := policy.Validate(); err != nil {
+	if err := policy.ValidateLocalExecution(); err != nil {
 		return "", err
 	}
 	if strings.TrimSpace(sessionID) == "" {

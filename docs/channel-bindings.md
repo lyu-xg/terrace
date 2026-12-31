@@ -296,3 +296,40 @@ terrace channel configure --server /run/terrace-operator/manage.sock \
 - Setting `unrestricted` to false at either level forces restricted execution, including for internal members. True grants no additional privileges. Agents cannot change these settings through Project Hub.
 - Changes apply to new launches. Stop running turns first if immediate isolation is required. On a remote runner, names refer to that runner's environment. Turns requiring filtering or static settings stay queued until a bridge advertises `exec_policy` support.
 - Filtering limits the environment passed to workspace drivers, worktree setup and branch checks. It does not isolate files, login profiles, network access or other processes running as the same operating-system user. Keep credentials out of shared homes and startup files. Standalone chat retains its separate environment rules.
+
+### Route workspace turns to a low-privilege runner
+
+Set the project policy to cover all its Coordinators and workers, or set a binding policy for its channel threads and their workers. Both use the existing owner-only settings and JSON storage. For example, after pairing a runner named `isolated`, start it under a dedicated unprivileged Linux account.
+
+```sh
+terrace bridge run --sandbox=bwrap --max-turns 2 \
+  --sandbox-ro-bind /srv/agent/auth.json:/run/terrace-turn/home/.codex/auth.json
+```
+
+Use the following policy on the server.
+
+```json
+{
+  "exec_policy": {
+    "runner_bridge": "isolated",
+    "sandbox_mode": "bwrap",
+    "env_mode": "allowlist",
+    "unrestricted": false
+  }
+}
+```
+
+`runner_bridge` accepts 1–128 ASCII letters, digits or characters from `._:-`. Use a stable bridge ID where possible. Terrace tries an exact ID first, then a unique active name. Different selectors in inherited policies conflict even when they currently refer to the same runner. A manual worker assignment must match the selected runner. When spawning a worker without a bridge selector, an inherited runner takes precedence over the project default. A sandbox requirement survives every merge. Without a selector it requires an explicitly assigned compatible runner.
+
+The server checks project access, runtime and advertised capabilities before dispatch. Offline or full runners keep eligible turns queued. Missing, revoked or incompatible runners stop dispatch. The server never substitutes its own driver. Queued deliveries retain their explicit binding. After a binding is disabled, isolation still applies to its original Coordinator, threads linked by topic keys, outbound records or inbound deliveries, and their workers and pipeline stages. This includes topics created by `channel send -new-topic` or `channel record` before any inbound delivery. MCP discovery and calls use the authenticated bridge connection. The server binds each token to the accepted turn, its thread role and its runner.
+
+The runner uses its own workspace mapping or a private scratch directory per thread. Each sandbox sees only its working directory at `/workspace` (read-only for read-only turns), its authorized read-only attachments, its hub socket and its own context files. Private user, PID, IPC and UTS namespaces, private procfs, minimal root filesystem, private `HOME` at `/run/terrace-turn/home`, and private `/tmp`, `/dev/shm` and `/run` separate concurrent turns. The runner removes temporary context and attachment files at turn end. It also sweeps orphaned attachment directories on startup and after turns, skipping live supervisors and CLI groups. Network access remains available.
+
+- `--sandbox=bwrap` or `TERRACE_BRIDGE_SANDBOX=bwrap` applies to every turn on that runner. The runner probes bubblewrap on startup and exits on failure. Use `--bwrap-bin` to override PATH lookup. An unconfigured runner rejects sandbox-required offers.
+- Sandbox drivers default to an environment allowlist. Supply CLI credentials explicitly. Repeat `--sandbox-ro-bind` or `--sandbox-rw-bind` with absolute `src` or `src:dst` paths without control characters. Sources must exist. The runner resolves host symlinks and rejects mounts exposing the runner home or private state. Under the data directory only descendants of `cli-home` are eligible. A writable source there must be a directory.
+- Reserve `/`, `/tmp`, `/dev`, `/proc`, `/workspace`, `/run`, `/usr`, `/bin`, `/sbin`, `/lib`, `/lib64`, `/lib32` and `/etc`. Custom destinations can use paths such as `/opt/tools` and subpaths of `/run/terrace-turn/home`. The home directory itself cannot be replaced.
+- Mount the complete installation of a non-system CLI, including wrappers, symlink targets and their dependencies. For example, `--sandbox-ro-bind /srv/tools:/opt/tools` maps `/srv/tools/bin/cli` to `/opt/tools/bin/cli`. An unmapped executable must be a standalone static binary.
+- By default the CLI home is ephemeral. Terrace replays bounded quoted history instead of resuming a CLI session. To persist sessions and token refreshes, explicitly bind a writable directory at the driver's home subdirectory. Use `.codex` for Codex, `.claude` for Claude, `.gemini` for agy or `.pi` for Pi. For example, after isolated Codex login, add `--sandbox-rw-bind "$HOME/.terrace-bridge/cli-home/.codex:/run/terrace-turn/home/.codex"` to `bridge run --isolated-cli-home --sandbox=bwrap`. A read-only credential file or a writable directory for another driver leaves session replay unchanged.
+- Every turn on a runner can read every mounted credential and modify every writable bind, including saved sessions. Use separate runners for different trust boundaries.
+- Host worktree setup and branch check commands are blocked for routed turns. Pipelines still require verifiable server checkout evidence and stop at unsupported pinned reviews or host checks. The bridge does not synchronize Git repositories.
+- Manual and idle compaction and project heartbeats cannot use this runner protocol and fail closed. Coordinator forks use transcript replay when the project preserves placement. A fork that would lose binding-specific isolation is rejected.

@@ -290,7 +290,7 @@ func (o *Orchestrator) bridgeCall(ctx context.Context, c *bridge.Session, bt *br
 		}
 		ctx = mcp.WithEvidence(ctx, name, data)
 	}
-	line, err := json.Marshal(map[string]any{"token": f.Token, "tool": f.Tool, "args": f.Args})
+	line, err := json.Marshal(map[string]any{"token": f.Token, "tool": f.Tool, "args": f.Args, "list_worker_drivers": f.ListWorkerDrivers, "local_only": f.LocalOnly})
 	if err != nil {
 		return
 	}

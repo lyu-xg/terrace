@@ -93,7 +93,7 @@ func (o *Orchestrator) DispatchMCPTool(ctx context.Context, id mcp.Identity, too
 	}
 	switch tool {
 	case "create_project_task", "list_project_tasks", "get_project_task", "start_project_task", "cancel_project_task", "resume_project_task":
-		if id.Role != "coordinator" || id.BridgeID != "" || cause.IsExternal() || cause != nil && (cause.ExternalReadOnly || cause.ApprovalFloor != "") {
+		if id.Role != "coordinator" || cause.IsExternal() || cause != nil && (cause.ExternalReadOnly || cause.ApprovalFloor != "") {
 			return nil, errExternalRestricted
 		}
 		caller, err := o.store.GetThread(id.ThreadID)
@@ -218,10 +218,7 @@ func (o *Orchestrator) DispatchMCPTool(ctx context.Context, id mcp.Identity, too
 			name = strings.TrimSpace(name)
 			selectedModel = &name
 		}
-		bridgeID, err := o.workerBridge(project, toolString(args, "bridge", ""))
-		if err != nil {
-			return nil, err
-		}
+		selector := toolString(args, "bridge", "")
 		pin, ok := args["pin_runtime"].(bool)
 		if _, present := args["pin_runtime"]; present && !ok {
 			return nil, errors.New("pin_runtime must be a boolean")
@@ -230,7 +227,7 @@ func (o *Orchestrator) DispatchMCPTool(ctx context.Context, id mcp.Identity, too
 		thread, err := o.SpawnWorker(ctx, id.ProjectID, title,
 			toolString(args, "brief", ""), toolString(args, "workspace_mode", "worktree"),
 			driver, selectedModel, id.ThreadID, true, WorkerPlacement{
-				BridgeID: bridgeID, Repo: toolString(args, "repo", ""), Subdir: toolString(args, "subdir", ""),
+				mcpBridge: &selector, Repo: toolString(args, "repo", ""), Subdir: toolString(args, "subdir", ""),
 				BaseBranch: toolString(args, "base_branch", ""),
 				BaseSHA:    toolString(args, "base_sha", ""), AccessMode: toolString(args, "access_mode", ""), PinRuntime: pin, UserMessage: toolString(args, "user_message", ""),
 				Effort: toolString(args, "effort", ""), EffortSet: effortSet,
@@ -1437,7 +1434,7 @@ func (o *Orchestrator) SpawnWorker(ctx context.Context, projectID, title, brief,
 		if prepare, ok := o.worktrees.(worktreePreparer); ok && worker.BridgeID == "" {
 			policy, err := o.worktreeExecutionPolicy(*worker, parentThreadID)
 			if err == nil {
-				err = prepare.PrepareWorktree(repo.Path, workdir, branch, project.WorktreeCopyPaths, project.WorktreeSetupCmd, policy)
+				err = prepareHostWorktree(prepare, repo.Path, workdir, branch, project.WorktreeCopyPaths, project.WorktreeSetupCmd, policy)
 			}
 			if err != nil {
 				return nil, o.failedWorktree(repo.Path, worktreesRoot, workdir, branch, base, err)
@@ -1482,7 +1479,28 @@ func (o *Orchestrator) prepareWorker(project *model.Project, repo *model.Project
 	var err error
 	var remote *model.AgentBridge
 	var workerModel string
-	if placement.BridgeID != "" {
+	workerID := idPrefix + strings.ToLower(rand.Text())
+	policy, err := o.threadExecutionPolicy(model.Thread{ID: workerID, ProjectID: projectID, ParentThreadID: &parentThreadID})
+	if err != nil {
+		return nil, err
+	}
+	if selector := placement.mcpBridge; selector != nil {
+		if *selector == "local" && policy.RequiresBridge() {
+			return nil, errors.New("local placement conflicts with execution policy")
+		}
+		if *selector != "" || policy == nil || policy.RunnerBridge == "" {
+			placement.BridgeID, err = o.workerBridge(project, *selector)
+			if err != nil {
+				return nil, err
+			}
+		}
+	}
+	if policy.RequiresBridge() {
+		remote, err = o.policyRunner(projectID, placement.BridgeID, policy)
+		if err != nil {
+			return nil, err
+		}
+	} else if placement.BridgeID != "" {
 		if o.bridgeDB == nil {
 			return nil, ErrBridgeRuntime
 		}
@@ -1493,7 +1511,9 @@ func (o *Orchestrator) prepareWorker(project *model.Project, repo *model.Project
 		if remote == nil || remote.Status == "revoked" || !allowedProject(remote, projectID) {
 			return nil, ErrBridgeRuntime
 		}
-		if remote.Mode == "runner" {
+	}
+	if remote != nil {
+		if remote.Mode == "runner" && !placement.pipelineStage {
 			if comparison && placement.BaseSHA != "" {
 				return nil, fmt.Errorf("%w: pinned Git comparisons require a server checkout, select bridge=local", model.ErrComparisonInvalid)
 			}
@@ -1551,7 +1571,7 @@ func (o *Orchestrator) prepareWorker(project *model.Project, repo *model.Project
 	}
 	worker := model.Thread{
 		BridgeID: placement.BridgeID, AccessMode: access, PinRuntime: placement.PinRuntime,
-		ID: idPrefix + strings.ToLower(rand.Text()), ProjectID: projectID,
+		ID: workerID, ProjectID: projectID,
 		Role: "worker", Title: title, Brief: brief, Status: "idle",
 		Driver: driver, Model: workerModel, Effort: effort, WorkspaceMode: workspaceMode, Workdir: repo.Path, RepoID: &repo.ID, Repo: repo.Name, RepoPath: repo.Path,
 	}

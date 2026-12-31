@@ -322,3 +322,15 @@ func TestInlineMediaLastRung(t *testing.T) {
 		t.Fatalf("budget not enforced: %s", reason)
 	}
 }
+
+func TestSandboxInlineMedia(t *testing.T) {
+	data := testPNG(t, 16, 16)
+	att := testAttachment(t, "picture", "image/png", data)
+	sandbox := &model.CommandSandbox{AttachmentDir: filepath.Dir(att.FilePath)}
+	att.ID, att.FilePath = "picture", "/run/terrace-turn/attachments/picture"
+	req := model.TurnRequest{Sandbox: sandbox, Attachments: []model.Attachment{att}}
+	_, images := inlineMedia(req, 1<<20)
+	if len(images) != 1 || !bytes.Equal(images[0].data, data) || req.Attachments[0].FilePath != att.FilePath {
+		t.Fatal("sandbox inline image unavailable or guest path changed")
+	}
+}

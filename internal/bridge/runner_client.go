@@ -25,6 +25,8 @@ import (
 )
 
 type RunOptions struct {
+	Sandbox, BwrapBin        string
+	SandboxRO, SandboxRW     []string
 	Dir, Executable, Version string
 	DefaultWorkdir           string
 	Workspaces               map[string]string
@@ -55,6 +57,9 @@ func Run(ctx context.Context, id Identity, opts RunOptions) error {
 	if opts.MaxTurns < 1 {
 		return errors.New("max-turns must be positive")
 	}
+	if err := opts.initSandbox(ctx); err != nil {
+		return err
+	}
 	lock, err := os.OpenFile(filepath.Join(opts.Dir, "runner.lock"), os.O_CREATE|os.O_RDWR, 0600)
 	if err != nil {
 		return err
@@ -74,7 +79,7 @@ func Run(ctx context.Context, id Identity, opts RunOptions) error {
 	}
 	c := &client{Identity: id, RunOptions: opts, endpoint: ep, manager: manager, turns: map[string]*localTurn{}, calls: make(chan localCall)}
 	c.sweepSpools()
-	c.caps = model.BridgeCapabilities{OS: runtime.GOOS, Arch: runtime.GOARCH, MaxConcurrentTurns: opts.MaxTurns, SupportsExecPolicy: true, SupportsLocalWorkspace: true, SupportsNativeSteer: true, Drivers: opts.Drivers}
+	c.caps = model.BridgeCapabilities{OS: runtime.GOOS, Arch: runtime.GOARCH, MaxConcurrentTurns: opts.MaxTurns, SupportsExecPolicy: true, SupportsCoordinator: true, SupportsBwrapSandbox: opts.Sandbox == "bwrap", SupportsLocalWorkspace: true, SupportsNativeSteer: true, Drivers: opts.Drivers}
 	return c.run(ctx)
 }
 
@@ -146,9 +151,55 @@ func (c *client) sweepSpools() {
 	for id := range c.turns {
 		active[id] = true
 	}
+	if err := c.sweepAttachments(active); err != nil {
+		fmt.Fprintln(os.Stderr, "Sweep bridge attachments:", err)
+	}
 	if err := c.manager.Sweep(active, time.Now().Add(-runner.Retention)); err != nil {
 		fmt.Fprintln(os.Stderr, "Sweep bridge turn spools:", err)
 	}
+}
+
+// After a crash, the old supervisor may still hold its lease. Leave its
+// attachments alone until both the supervisor and the CLI have exited.
+func (c *client) sweepAttachments(active map[string]bool) error {
+	if c.Dir == "" {
+		return nil
+	}
+	root := c.attachmentDir("")
+	info, err := os.Lstat(root)
+	if os.IsNotExist(err) {
+		return nil
+	}
+	if err != nil {
+		return err
+	}
+	if !info.IsDir() {
+		return errors.New("invalid bridge attachments directory")
+	}
+	entries, err := os.ReadDir(root)
+	if err != nil {
+		return err
+	}
+	var result error
+	for _, entry := range entries {
+		id := entry.Name()
+		if !entry.IsDir() || active[id] {
+			continue
+		}
+		turn, err := c.manager.Turn(id)
+		if err != nil {
+			continue
+		}
+		alive, err := turn.Alive()
+		if err == nil && !alive {
+			alive, err = turn.AgentGroupAlive(model.DetachedAgentGroup{})
+		}
+		if err == nil && !alive {
+			err = os.RemoveAll(c.attachmentDir(id))
+		}
+		result = errors.Join(result, err)
+	}
+	return result
 }
 
 func (c *client) finishTurn(id string) {
@@ -178,6 +229,13 @@ type incoming struct {
 	Thread           string                 `json:"thread_id"`
 	Project          string                 `json:"project_id"`
 	Role             string                 `json:"role"`
+	ChannelBound     bool                   `json:"channel_bound"`
+	ForwardAsk       bool                   `json:"forward_ask"`
+	SVPRead          bool                   `json:"svp_read"`
+	SVPScheduled     bool                   `json:"svp_scheduled"`
+	FederationTools  bool                   `json:"federation_tools"`
+	ExplainWorker    bool                   `json:"explain_worker"`
+	PinRuntime       bool                   `json:"pin_runtime"`
 	Driver           string                 `json:"driver"`
 	Model            string                 `json:"model"`
 	Effort           string                 `json:"effort"`
@@ -395,11 +453,18 @@ func (s *connection) handle(parent context.Context, f incoming) error {
 			}
 		}
 	case "turn.offer":
+		if f.Role == "" {
+			f.Role = "worker"
+		}
 		files, err := s.manager.Turn(f.TurnID)
 		reason := ""
 		switch {
-		case err != nil || t != nil || !component.MatchString(f.Thread) || f.Role != "worker" || f.MCP == "" || !validWorkspace(f.Workspace):
-			reason = "invalid worker offer"
+		case err != nil || t != nil || !component.MatchString(f.Thread) || (f.Role != "worker" && f.Role != "coordinator") || f.MCP == "" || !validWorkspace(f.Workspace):
+			reason = "invalid turn offer"
+		case f.ExecPolicy != nil && f.ExecPolicy.SandboxMode != "" && s.Sandbox != "bwrap":
+			reason = "required sandbox unavailable"
+		case f.ExplainWorker && !model.IsExplainWorker(f.Thread):
+			reason = "invalid explain worker"
 		case len(s.turns) >= s.MaxTurns:
 			reason = "capacity reached"
 		case !s.caps.Supports(f.Driver, f.Model, f.Effort):

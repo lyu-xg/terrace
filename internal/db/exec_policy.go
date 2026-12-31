@@ -40,11 +40,14 @@ func decodeExecPolicy(raw string) (*model.ExecutionPolicy, error) {
 }
 
 // A queued delivery retains its binding even after disablement. Active
-// bindings also follow parent and task ownership, including review attempts.
+// bindings and persistent isolation requirements also follow parents
+// and task owners, including independent reviews. Disabling a binding
+// removes it from channel_threads. The original Coordinator, topic keys,
+// outbound records and delivery receipts still identify isolated threads.
 func (d *Database) ChannelExecutionPolicy(project, thread, binding string, related ...string) (*model.ExecutionPolicy, error) {
 	d.mu.Lock()
 	defer d.mu.Unlock()
-	args := []any{project, thread, binding}
+	args := []any{project, binding, thread}
 	for _, id := range related {
 		args = append(args, id)
 	}
@@ -54,17 +57,27 @@ func (d *Database) ChannelExecutionPolicy(project, thread, binding string, relat
 			return nil, err
 		}
 		return decodeExecPolicy(raw)
-	}, `WITH owners AS (
+	}, `WITH targets AS (
+ SELECT id FROM threads WHERE id IN (?3`+strings.Repeat(",?", len(related))+`)
+ UNION
  SELECT owner_thread_id FROM project_tasks
- WHERE project_id=?1 AND (worker_thread_id=?2 OR id IN
-   (SELECT task_id FROM project_task_attempts WHERE thread_id=?2))
+ WHERE project_id=?1 AND (worker_thread_id=?3 OR id IN
+   (SELECT task_id FROM project_task_attempts WHERE thread_id=?3))
 )
-SELECT exec_policy_json FROM channel_bindings
- WHERE project_id=?1 AND (id=?3 OR (disabled_at='' AND id IN (
-   SELECT binding_id FROM channel_threads
-   WHERE thread_id IN (?2`+strings.Repeat(",?", len(related))+`) OR thread_id IN (SELECT owner_thread_id FROM owners)
- )))
- ORDER BY id=?3, id`, args...)
+SELECT exec_policy_json FROM channel_bindings b
+ WHERE project_id=?1 AND (id=?2 OR id IN (
+   SELECT binding_id FROM channel_threads WHERE thread_id IN (SELECT id FROM targets)
+ ) OR (disabled_at!='' AND exec_policy_json!=''
+   AND (json_extract(exec_policy_json,'$.runner_bridge') IS NOT NULL
+        OR json_extract(exec_policy_json,'$.sandbox_mode') IS NOT NULL)
+   AND (b.thread_id IN (SELECT id FROM targets)
+     OR EXISTS(SELECT 1 FROM channel_keys k
+       WHERE k.binding_id=b.id AND k.thread_id IN (SELECT id FROM targets))
+     OR EXISTS(SELECT 1 FROM channel_outbound_keys ok
+       WHERE ok.binding_id=b.id AND ok.thread_id IN (SELECT id FROM targets))
+     OR EXISTS(SELECT 1 FROM channel_events e
+       WHERE e.binding_id=b.id AND e.thread_id IN (SELECT id FROM targets)))))
+ ORDER BY id=?2, id`, args...)
 	if err != nil {
 		return nil, err
 	}
@@ -72,5 +85,5 @@ SELECT exec_policy_json FROM channel_bindings
 	for _, p := range policies {
 		policy = model.MergeExecutionPolicy(policy, p)
 	}
-	return policy, nil
+	return policy, policy.Validate()
 }

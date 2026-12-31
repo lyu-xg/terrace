@@ -26,6 +26,13 @@ func (c *client) uploadFile(t *localTurn, args json.RawMessage) (string, error) 
 	if json.Unmarshal(args, &input) != nil || !validEvidenceName(filepath.Base(input.Path)) {
 		return "", errors.New("invalid or sensitive evidence filename")
 	}
+	if c.Sandbox == "bwrap" && filepath.IsAbs(input.Path) {
+		rel, err := filepath.Rel(sandboxWork, input.Path)
+		if err != nil || !filepath.IsLocal(rel) {
+			return "", errors.New("evidence path outside turn workspace")
+		}
+		input.Path = rel
+	}
 	data, err := evidence.Read(t.root, t.dir, input.Path)
 	if err != nil {
 		return "", err

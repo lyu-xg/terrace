@@ -51,12 +51,16 @@ func (d codexDriver) RunTurn(ctx context.Context, req model.TurnRequest, emit fu
 	}
 	var briefHome string
 	if req.ScheduledBrief || req.Scheduled != "" || req.ExternalReadOnly || req.Compact {
-		briefHome, err = codexBriefHome()
-		if err != nil {
-			return fmt.Errorf("isolate Codex briefing: %w", err)
+		if req.Sandbox != nil {
+			req.Workdir = req.CtxDir
+		} else {
+			briefHome, err = codexBriefHome()
+			if err != nil {
+				return fmt.Errorf("isolate Codex briefing: %w", err)
+			}
+			defer os.RemoveAll(briefHome)
+			req.Workdir = filepath.Join(briefHome, "work")
 		}
-		defer os.RemoveAll(briefHome)
-		req.Workdir = filepath.Join(briefHome, "work")
 		if req.Compact && req.RemoteSessionID != "" {
 			if err := copyCompactRollout(briefHome, req.RemoteSessionID); err != nil {
 				return err
@@ -157,7 +161,7 @@ func (d codexDriver) RunTurn(ctx context.Context, req model.TurnRequest, emit fu
 		responderStop = make(chan struct{})
 		responderDone chan struct{}
 	)
-	result, runErr := runCLI(runCtx, cmd, req.StartProcessGroup, func(cmd *exec.Cmd) {
+	result, runErr := runTurnCLI(runCtx, cmd, req, func(cmd *exec.Cmd) {
 		_ = input.Close()
 		responderDone = make(chan struct{})
 		go func() {
@@ -258,7 +262,7 @@ func (d codexDriver) command(req model.TurnRequest, bridge mcpServer, extra ...s
 	for key, value := range bridge.Env {
 		extra = append(extra, key+"="+value)
 	}
-	if req.ExecPolicy.ConfiguresEnv() {
+	if req.Sandbox != nil || req.ExecPolicy.ConfiguresEnv() {
 		cmd.Env = driverExecEnv(req, extra...)
 	} else {
 		// Keep os/exec's directory-specific PWD in legacy mode.

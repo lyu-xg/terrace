@@ -539,7 +539,11 @@ func (o *Orchestrator) recoverComparisonsLocked(projectID string) error {
 			if t == nil || t.PendingRequest != nil {
 				continue
 			}
-			if t.BridgeID != "" {
+			policy, err := o.threadExecutionPolicy(*t)
+			if err != nil {
+				return err
+			}
+			if t.BridgeID != "" || policy.RequiresBridge() {
 				queued, err := o.store.PeekNextQueuedTurn(t.ID)
 				if err != nil {
 					return err

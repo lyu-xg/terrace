@@ -9,6 +9,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -48,7 +49,17 @@ func (h *interruptedBridge) BridgeFrame(s *bridge.Session, f bridge.Frame) error
 	return err
 }
 
-func TestBridgeRunnerEndToEnd(t *testing.T) {
+func TestBridgeRunnerEndToEnd(t *testing.T) { runBridgeE2E(t, false) }
+func TestBwrapCoordinatorEndToEnd(t *testing.T) {
+	if runtime.GOOS != "linux" {
+		t.Skip("requires Linux")
+	}
+	if _, err := exec.LookPath("bwrap"); err != nil {
+		t.Skip("bwrap unavailable")
+	}
+	runBridgeE2E(t, true)
+}
+func runBridgeE2E(t *testing.T, sandbox bool) {
 	t.Setenv("CLAUDE_BIN", "/dev/null")
 	t.Setenv("GIT_CONFIG_GLOBAL", os.DevNull)
 	t.Setenv("GIT_CONFIG_NOSYSTEM", "1")
@@ -67,7 +78,7 @@ func TestBridgeRunnerEndToEnd(t *testing.T) {
 	f.check(err)
 	defer d.Close()
 	f.d = d
-	p, coord, err := d.CreateProject(model.Project{Name: "Example", WorkspacePath: repo, WorkerDriver: "claude"})
+	p, coord, err := d.CreateProject(model.Project{Name: "Example", WorkspacePath: repo, WorkerDriver: "claude", CoordinatorDriver: "claude"})
 	f.check(err)
 	f.o = New(Options{Store: d, Worktrees: &worktree.Manager{TempDir: dir}, DataDirs: DataDirs{WorktreesDir: filepath.Join(dir, "worktrees")}, IsDriverAvailable: func(string) bool { return false }})
 	h := &interruptedBridge{Orchestrator: f.o, ready: make(chan struct{})}
@@ -90,10 +101,14 @@ func TestBridgeRunnerEndToEnd(t *testing.T) {
 	}
 	id, err := bridge.LoadIdentity(root)
 	f.check(err)
-	cli := filepath.Join(dir, "claude")
+	tools := filepath.Join(dir, "tools")
+	f.check(os.MkdirAll(filepath.Join(tools, "bin"), 0700))
+	f.check(os.MkdirAll(filepath.Join(tools, "lib"), 0700))
+	f.check(os.Symlink("../lib/cli", filepath.Join(tools, "bin", "claude")))
+	cli := filepath.Join(tools, "bin", "claude")
 	f.check(os.WriteFile(cli, []byte(`#!/usr/bin/env python3
 import json, os, subprocess, sys
-assert os.environ['HOME'].endswith('/cli-home')
+assert os.environ['HOME'].endswith('/cli-home') or os.environ['HOME']=='/run/terrace-turn/home'
 if '--version' in sys.argv:
     print('1.2.3')
     sys.exit()
@@ -103,15 +118,33 @@ if 'auth' in sys.argv:
 frame = json.loads(input())
 cfg = json.load(open(sys.argv[sys.argv.index('--mcp-config')+1]))['mcpServers']['project_hub']
 req = dict(jsonrpc='2.0', id=1, method='tools/call', params=dict(name='update_plan', arguments=dict(steps=[dict(id='a',title='Check',status='done')])))
+if os.environ['HOME']=='/run/terrace-turn/home':
+    assert os.path.realpath(__file__) == '/opt/tools/lib/cli'
+    session = os.path.expanduser('~/.claude/session')
+    if os.path.exists(session):
+        assert sys.argv[sys.argv.index('--resume')+1] == open(session).read()
+        open('resumed', 'w').write('yes')
+    else:
+        assert '--resume' not in sys.argv
+        open(session,'w').write('fixture-session')
+    assert cfg['env']['TERRACE_THREAD_ROLE']=='coordinator'
+    assert os.getcwd()=='/workspace' and 'BRIDGE_PRIVATE' not in os.environ
+    assert os.environ['TURN_TEST']=='ok'
+    req['params']=dict(name='project_memory_list',arguments={})
 out = subprocess.check_output([cfg['command'], *cfg['args']], input=json.dumps(req)+'\n', text=True, env={**os.environ, **cfg['env']})
 assert not json.loads(out)['result'].get('isError'), out
 open('result','w').write('local')
-print(json.dumps(dict(type='result',result='Remote success',is_error=False,user_message_uuids=[frame['uuid']])), flush=True)
+print(json.dumps(dict(type='result',session_id='fixture-session',result='Remote success',is_error=False,user_message_uuids=[frame['uuid']])), flush=True)
 `), 0700))
 	workspace := t.TempDir()
 	cmd := exec.CommandContext(ctx, binary, "bridge", "run", "--isolated-cli-home", "--data-dir", root, "--workspace", p.ID+"="+workspace)
+	if sandbox {
+		sessions := filepath.Join(root, "cli-home", ".claude")
+		f.check(os.MkdirAll(sessions, 0700))
+		cmd.Args = append(cmd.Args, "--sandbox=bwrap", "--sandbox-ro-bind", tools+":/opt/tools", "--sandbox-rw-bind", sessions+":/run/terrace-turn/home/.claude")
+	}
 	// The fixture's fake CLI must be advertised even on hosts that disable Claude.
-	cmd.Env = append(os.Environ(), "PATH="+dir+":"+os.Getenv("PATH"), "CLAUDE_BIN="+cli, "TERRACE_DISABLE_DRIVERS=", "PI_BIN=/dev/null", "CODEX_BIN=/dev/null", "AGY_BIN=/dev/null")
+	cmd.Env = append(os.Environ(), "BRIDGE_PRIVATE=hidden", "PATH="+dir+":"+os.Getenv("PATH"), "CLAUDE_BIN="+cli, "TERRACE_DISABLE_DRIVERS=", "PI_BIN=/dev/null", "CODEX_BIN=/dev/null", "AGY_BIN=/dev/null")
 	var stderr bytes.Buffer
 	cmd.Stderr = &stderr
 	f.check(cmd.Start())
@@ -141,6 +174,41 @@ print(json.dumps(dict(type='result',result='Remote success',is_error=False,user_
 	listed := call("list_worker_runtimes", nil).(wire)["bridges"].([]wire)
 	if len(listed) != 1 || listed[0]["id"] != id.ID || listed[0]["status"] != "online" {
 		t.Fatal("missing remote inventory")
+	}
+	if sandbox {
+		b, err := d.GetBridge(id.ID)
+		f.check(err)
+		if !b.Capabilities.SupportsCoordinator || !b.Capabilities.SupportsBwrapSandbox || !b.Capabilities.CanResume("claude") {
+			t.Fatal("missing sandbox capabilities")
+		}
+		policy := &model.ExecutionPolicy{RunnerBridge: "Studio", SandboxMode: "bwrap", EnvSet: map[string]string{"TURN_TEST": "ok"}}
+		_, err = d.UpdateProject(p.ID, model.ProjectPatch{ExecPolicy: policy})
+		f.check(err)
+		_, err = f.o.SubmitUserMessageWithOptions(ctx, coord.ID, UserMessageOptions{Prompt: "Read project memory"})
+		f.check(err)
+		f.o.mu.Lock()
+		done := f.o.threads[coord.ID].active.done
+		f.o.mu.Unlock()
+		select {
+		case <-done:
+		case <-ctx.Done():
+			t.Fatal("coordinator did not settle")
+		}
+		msgs, err := d.ListMessages(coord.ID, 10)
+		f.check(err)
+		if !h.replayed.Load() || h.callSeq.Load() < 1 || len(msgs) != 2 || !strings.Contains(msgs[1].Content, "Remote success") {
+			t.Fatalf("coordinator failed: %+v", msgs)
+		}
+		if data, err := os.ReadFile(filepath.Join(workspace, "result")); err != nil || string(data) != "local" {
+			t.Fatal("missing sandbox workspace result")
+		}
+		_, err = f.o.SubmitUserMessageWithOptions(ctx, coord.ID, UserMessageOptions{Prompt: "Continue"})
+		f.check(err)
+		waitIdle(t, f.o, coord.ID)
+		if data, err := os.ReadFile(filepath.Join(workspace, "resumed")); err != nil || string(data) != "yes" {
+			t.Fatal("second turn did not resume the mounted CLI session")
+		}
+		return
 	}
 	result := call("spawn_worker_thread", wire{"title": "Remote", "brief": "Write a file", "bridge": "Studio", "driver": "claude"}).(wire)
 	tid := result["thread_id"].(string)
@@ -222,5 +290,37 @@ func TestBridgeMCPDefaultAndLocalOverride(t *testing.T) {
 	args["bridge"] = "unknown"
 	if _, err = spawn(); err == nil {
 		t.Fatal("unavailable bridge silently selected")
+	}
+}
+
+func TestRunnerPolicyMCPOverridesDefault(t *testing.T) {
+	f := newBridgeFixture(t, "runner")
+	f.execPolicy = true
+	f.connect("one", 0)
+	f.check(f.d.CreateBridgePairing("other", model.BridgePairing{Name: "other", AllowedMode: "runner"}))
+	other, err := f.d.RedeemBridgePairing("other", "runner", "other-key")
+	f.check(err)
+	_, err = f.d.UpdateProject(f.w.ProjectID, model.ProjectPatch{DefaultBridgeID: &other})
+	f.check(err)
+	coord, err := f.d.GetThread(*f.w.ParentThreadID)
+	f.check(err)
+	b := bindTestChannel(t, f.o, coord, "queue")
+	f.check(f.o.ConfigureChannel(coord.ProjectID, b.ID, nil, nil, nil, false, &model.ExecutionPolicy{RunnerBridge: f.id}))
+	actor := mcp.Identity{ProjectID: coord.ProjectID, ThreadID: coord.ID, Role: "coordinator"}
+	args := wire{"title": "Implicit", "workspace_mode": "shared", "driver": "claude", "model": "example"}
+	spawn := func() (any, error) { return f.o.DispatchMCPTool(f.ctx, actor, "spawn_worker_thread", args) }
+	result, err := spawn()
+	f.check(err)
+	w := result.(wire)
+	remote, err := f.o.ThreadBridge(w["thread_id"].(string))
+	f.check(err)
+	if w["bridge_id"] != "" || remote == nil || remote.ID != f.id {
+		t.Fatal("default overrode policy or became a manual assignment")
+	}
+	for _, selector := range []string{other, "local"} {
+		args["bridge"] = selector
+		if _, err := spawn(); err == nil {
+			t.Errorf("accepted conflicting bridge %s", selector)
+		}
 	}
 }

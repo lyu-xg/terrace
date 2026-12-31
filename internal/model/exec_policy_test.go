@@ -109,3 +109,28 @@ func TestMergeExecutionPolicy(t *testing.T) {
 		t.Fatal("empty allowlist")
 	}
 }
+
+func TestExecutionPolicyRunner(t *testing.T) {
+	for _, raw := range []string{`{"sandbox_mode":null}`, `{"runner_bridge":null}`, `{"sandbox_mode":"BWRAP"}`, `{"runner_bridge":"bad name"}`, `{"runner_bridge":"../runner"}`, `{"runner_bridge":"` + strings.Repeat("x", 129) + `"}`} {
+		var p ExecutionPolicy
+		if json.Unmarshal([]byte(raw), &p) == nil {
+			t.Fatalf("accepted %s", raw)
+		}
+	}
+	a := &ExecutionPolicy{RunnerBridge: "runner:1"}
+	b := &ExecutionPolicy{SandboxMode: "bwrap"}
+	for _, p := range []*ExecutionPolicy{MergeExecutionPolicy(a, b), MergeExecutionPolicy(b, a), MergeExecutionPolicy(a, MergeExecutionPolicy(a, b))} {
+		q, err := p.Normalize()
+		if err != nil || q == nil || q.RunnerBridge != "runner:1" || q.SandboxMode != "bwrap" || q.ValidateLocalExecution() == nil {
+			t.Fatalf("lost placement: %+v", q)
+		}
+	}
+	conflict := MergeExecutionPolicy(a, &ExecutionPolicy{RunnerBridge: "runner:2"})
+	if conflict.Validate() == nil || MergeExecutionPolicy(conflict, a).Validate() == nil {
+		t.Fatal("runner conflict cleared")
+	}
+	var old ExecutionPolicy
+	if err := json.Unmarshal([]byte(`{"env_mode":"allowlist"}`), &old); err != nil || old.ValidateLocalExecution() != nil {
+		t.Fatal("old policy rejected")
+	}
+}

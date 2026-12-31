@@ -392,6 +392,9 @@ func (o *Orchestrator) runReviewCheck(ctx context.Context, t *model.Thread, comm
 	if err != nil {
 		return nil, err
 	}
+	if err := policy.ValidateLocalExecution(); err != nil {
+		return nil, err
+	}
 	c, err := o.store.StartThreadCheck(model.ThreadCheck{TaskAttemptID: attemptID, ThreadID: t.ID, Command: command, HeadSHA: head})
 	if err != nil {
 		return nil, err

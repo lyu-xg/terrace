@@ -88,3 +88,5 @@ func (o *Orchestrator) RunSVP(ctx context.Context, dir string) {
 		}
 	}
 }
+
+const scheduledBriefSystem = svpGuidance + "\nUse only svp_overview and svp_detail. Never read files or contact anyone during this briefing."

@@ -14,7 +14,20 @@ type worktreePreparer interface {
 	PrepareWorktree(sourceDir, worktreeDir, branch string, paths []string, command string, policy *model.ExecutionPolicy) error
 }
 
+func prepareHostWorktree(prep worktreePreparer, source, dir, branch string, paths []string, command string, policy *model.ExecutionPolicy) error {
+	if strings.TrimSpace(command) != "" {
+		if err := policy.ValidateLocalExecution(); err != nil {
+			return err
+		}
+	}
+	return prep.PrepareWorktree(source, dir, branch, paths, command, policy)
+}
+
 type WorkerPlacement struct {
+	// Pipeline evidence still belongs to the reserved server checkout.
+	pipelineStage bool
+	// An omitted MCP selector uses the project default only after resolving inherited policy.
+	mcpBridge      *string
 	BridgeID       string
 	ExplainContext string
 	Repo           string

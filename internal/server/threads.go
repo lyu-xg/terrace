@@ -158,7 +158,9 @@ func (s *Server) createThread(w http.ResponseWriter, r *http.Request) (any, erro
 	if body.Driver = strings.TrimSpace(body.Driver); body.Driver == "" {
 		body.Driver = p.WorkerDriver
 	}
-	if body.BridgeID == "" {
+	// SpawnWorker checks the effective runner's advertised runtime.
+	local := body.BridgeID == "" && !p.ExecPolicy.RequiresBridge()
+	if local {
 		if err := s.validateDriver(body.Driver); err != nil {
 			return nil, err
 		}
@@ -168,11 +170,11 @@ func (s *Server) createThread(w http.ResponseWriter, r *http.Request) (any, erro
 	if body.Effort != nil {
 		effort = strings.ToLower(strings.TrimSpace(*body.Effort))
 		effortSet = true
-		if body.BridgeID == "" && body.Model != nil {
+		if local && body.Model != nil {
 			if !s.cfg.IsValidModelEffort(body.Driver, *body.Model, effort) {
 				return nil, orchestrator.ErrInvalidEffort
 			}
-		} else if body.BridgeID == "" && !config.IsValidEffort(body.Driver, effort) {
+		} else if local && !config.IsValidEffort(body.Driver, effort) {
 			return nil, orchestrator.ErrInvalidEffort
 		}
 	}

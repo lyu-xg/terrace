@@ -31,20 +31,22 @@ import (
 )
 
 type bridgeFixture struct {
-	dbPath         string
-	localWorkspace bool
-	execPolicy     bool
-	nativeSteer    bool
-	t              *testing.T
-	ctx            context.Context
-	d              *db.Database
-	o              *Orchestrator
-	w              *model.Thread
-	client         *http.Client
-	ticket         bridge.Ticket
-	key            ed25519.PrivateKey
-	id             string
-	local          atomic.Int32
+	dbPath             string
+	localWorkspace     bool
+	execPolicy         bool
+	coordinator, bwrap bool
+	drivers            []model.BridgeDriverCapability
+	nativeSteer        bool
+	t                  *testing.T
+	ctx                context.Context
+	d                  *db.Database
+	o                  *Orchestrator
+	w                  *model.Thread
+	client             *http.Client
+	ticket             bridge.Ticket
+	key                ed25519.PrivateKey
+	id                 string
+	local              atomic.Int32
 }
 type wire = map[string]any
 
@@ -184,8 +186,11 @@ func (f *bridgeFixture) connect(boot string, code websocket.StatusCode, inventor
 		v = 2
 	}
 	caps := wire{
-		"max_concurrent_turns": 2, "supports_git_sync": true, "supports_local_workspace": f.localWorkspace, "supports_native_steer": f.nativeSteer, "exec_policy": f.execPolicy,
+		"max_concurrent_turns": 2, "supports_git_sync": true, "supports_local_workspace": f.localWorkspace, "supports_native_steer": f.nativeSteer, "exec_policy": f.execPolicy, "coordinator": f.coordinator, "bwrap_sandbox": f.bwrap,
 		"drivers": []model.BridgeDriverCapability{{Name: "claude", LoggedIn: true, Models: []string{"example"}, Efforts: []string{"high"}}},
+	}
+	if f.drivers != nil {
+		caps["drivers"] = f.drivers
 	}
 	f.send(c, wire{"type": "bridge.hello", "client_version": "v1.4.0", "bridge_id": f.id, "wire_version": v, "mode": f.ticket.Mode, "instance_boot_id": boot, "client_nonce": "nonce", "capabilities": caps})
 	if code == 4001 {

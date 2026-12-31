@@ -45,6 +45,11 @@ func (o *Orchestrator) compactThread(parent context.Context, id, focus string, i
 			return nil, ErrGuardPaused
 		}
 	}
+	if policy, err := o.threadExecutionPolicy(*t); err != nil {
+		return nil, err
+	} else if policy.RequiresBridge() {
+		return nil, fmt.Errorf("%w: bridge compaction unavailable", model.ErrCompactConflict)
+	}
 	if t.BridgeID != "" || o.serverOwned[id] {
 		return nil, fmt.Errorf("%w: thread is managed by another runner", model.ErrCompactConflict)
 	}
@@ -126,13 +131,16 @@ func (o *Orchestrator) distill(ctx context.Context, t model.Thread, focus string
 	if o.driverDisabled(name) {
 		return "", ErrDriverUnavailable
 	}
-	driver, err := o.drivers(name)
-	if err != nil || driver == nil {
-		return "", ErrDriverUnavailable
-	}
 	policy, err := o.threadExecutionPolicy(t)
 	if err != nil {
 		return "", err
+	}
+	if err := policy.ValidateLocalExecution(); err != nil {
+		return "", err
+	}
+	driver, err := o.drivers(name)
+	if err != nil || driver == nil {
+		return "", ErrDriverUnavailable
 	}
 	req := model.TurnRequest{
 		ExecPolicy: policy,

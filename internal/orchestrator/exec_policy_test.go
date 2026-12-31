@@ -10,6 +10,7 @@ import (
 
 	"github.com/lyu-xg/terrace/internal/bridge"
 	"github.com/lyu-xg/terrace/internal/model"
+	"github.com/lyu-xg/terrace/internal/worktree"
 )
 
 func TestExecPolicyWorkerAndCompactWithoutDelivery(t *testing.T) {
@@ -251,5 +252,280 @@ func TestExecPolicyBridge(t *testing.T) {
 		if w.RuntimeNotice == nil || !strings.Contains(w.RuntimeNotice.Reason, "exec_policy") || f.local.Load() != 0 {
 			t.Fatal("missing fail-closed notice")
 		}
+	}
+}
+
+func TestRunnerPolicyAdmission(t *testing.T) {
+	f := newBridgeFixture(t, "runner")
+	id := *f.w.ParentThreadID
+	_, err := f.d.UpdateThread(id, model.ThreadPatch{Driver: new("claude"), Model: new("example")})
+	f.check(err)
+	policy := &model.ExecutionPolicy{RunnerBridge: "Example", SandboxMode: "bwrap"}
+	_, err = f.d.UpdateProject(f.w.ProjectID, model.ProjectPatch{ExecPolicy: policy})
+	f.check(err)
+	submit := func() error {
+		_, err := f.o.SubmitUserMessageWithOptions(f.ctx, id, UserMessageOptions{Prompt: "hello"})
+		return err
+	}
+	caps := model.BridgeCapabilities{SupportsLocalWorkspace: true, Drivers: []model.BridgeDriverCapability{{Name: "claude", LoggedIn: true, Models: []string{"example"}}}}
+	for _, want := range []string{"exec_policy", "bwrap_sandbox", "coordinator"} {
+		_, err = f.d.ConnectBridge(f.id, "test", caps)
+		f.check(err)
+		if err = submit(); err == nil || !strings.Contains(err.Error(), want) {
+			t.Fatalf("expected %s rejection, got %v", want, err)
+		}
+		switch want {
+		case "exec_policy":
+			caps.SupportsExecPolicy = true
+		case "bwrap_sandbox":
+			caps.SupportsBwrapSandbox = true
+		case "coordinator":
+			caps.SupportsCoordinator = true
+		}
+	}
+	epoch, err := f.d.ConnectBridge(f.id, "test", caps)
+	f.check(err)
+	f.check(f.d.DisconnectBridge(f.id, epoch))
+	if _, err = f.o.CompactThread(id, ""); err == nil {
+		t.Fatal("local compact allowed")
+	}
+	if _, err = f.o.policyRunner(f.w.ProjectID, "other", policy); err == nil {
+		t.Fatal("assignment conflict ignored")
+	}
+	f.check(submit())
+	f.o.mu.Lock()
+	wait := f.o.bridgeWaiting[id]
+	f.o.mu.Unlock()
+	if wait.owner != f.id || f.local.Load() != 0 {
+		t.Fatal("offline turn escaped queue")
+	}
+	f.coordinator, f.bwrap, f.execPolicy = true, true, true
+	c, _ := f.connect("policy", 0)
+	offer := f.read(c, "turn.offer")
+	if offer["role"] != "coordinator" || offer["thread_id"] != id {
+		t.Fatal("invalid coordinator offer")
+	}
+	f.accept(c, offer)
+	f.send(c, wire{"type": "mcp.call", "turn_id": offer["turn_id"], "token": "wrong", "call_id": "invalid", "tool": "project_memory_list"})
+	if reply := f.read(c, "mcp.result"); reply["ok"] != false {
+		t.Fatal("invalid token accepted")
+	}
+	f.send(c, wire{"type": "turn.finished", "turn_id": offer["turn_id"]})
+	waitIdle(t, f.o, id)
+	name := "example"
+	w, err := f.o.SpawnWorker(f.ctx, f.w.ProjectID, "Child", "test", "shared", "claude", &name, id, false, WorkerPlacement{})
+	f.check(err)
+	if w.BridgeID != "" {
+		t.Fatal("policy persisted as manual assignment")
+	}
+	_, err = f.o.SubmitUserMessageWithOptions(f.ctx, w.ID, UserMessageOptions{Prompt: "hello"})
+	f.check(err)
+	offer = f.read(c, "turn.offer")
+	if offer["role"] != "worker" || offer["thread_id"] != w.ID {
+		t.Fatal("invalid worker offer")
+	}
+	f.accept(c, offer)
+	f.send(c, wire{"type": "turn.finished", "turn_id": offer["turn_id"]})
+	waitIdle(t, f.o, w.ID)
+	if f.local.Load() != 0 {
+		t.Fatal("local driver invoked")
+	}
+}
+
+func TestRunnerPolicyHostCommands(t *testing.T) {
+	f := newBridgeFixture(t, "runner")
+	policy := &model.ExecutionPolicy{RunnerBridge: f.id}
+	_, err := f.d.UpdateProject(f.w.ProjectID, model.ProjectPatch{ExecPolicy: policy})
+	f.check(err)
+	if err := prepareHostWorktree(nil, "", "", "", nil, "exit 0", policy); err == nil {
+		t.Fatal("setup command admitted")
+	}
+	if _, err := f.o.runReviewCheck(f.ctx, f.w, "exit 0", "head", "", ""); err == nil || !strings.Contains(err.Error(), "local execution") {
+		t.Fatalf("check command admitted: %v", err)
+	}
+}
+
+func TestRunnerPolicyChannelAndPipeline(t *testing.T) {
+	f := newBridgeFixture(t, "runner")
+	f.coordinator, f.bwrap, f.execPolicy = true, true, true
+	f.drivers = []model.BridgeDriverCapability{
+		{Name: "claude", LoggedIn: true, Models: []string{"claude-sonnet-4"}},
+		{Name: "codex", LoggedIn: true, Models: []string{"gpt-5"}},
+	}
+	project := f.w.ProjectID
+	coord, err := f.d.UpdateThread(*f.w.ParentThreadID, model.ThreadPatch{Driver: new("claude"), Model: new("claude-sonnet-4")})
+	f.check(err)
+	b := bindTestChannel(t, f.o, coord, "queue")
+	policy := &model.ExecutionPolicy{RunnerBridge: f.id, SandboxMode: "bwrap"}
+	f.check(f.o.ConfigureChannel(project, b.ID, nil, nil, nil, false, policy))
+	c, _ := f.connect("bound", 0)
+	channelSend(t, f.o, coord, "channel")
+	offer := f.read(c, "turn.offer")
+	if offer["role"] != "coordinator" || offer["channel_bound"] != true {
+		t.Fatal("channel permissions missing")
+	}
+	f.accept(c, offer)
+	f.send(c, wire{"type": "turn.finished", "turn_id": offer["turn_id"]})
+	waitIdle(t, f.o, coord.ID)
+	if _, _, err = f.o.ForkCoordinator(f.ctx, coord.ID, "peer", ""); err == nil {
+		t.Fatal("binding isolation lost on fork")
+	}
+	p, err := f.d.UpdateProject(project, model.ProjectPatch{WorktreeCopyPaths: &[]string{}, CheckCmd: new("true"), AllowPipelineChecks: new(true)})
+	f.check(err)
+	repo := p.WorkspacePath
+	f.git(repo, "init", "-q", "-b", "main")
+	f.git(repo, "-c", "user.name=Test", "-c", "user.email=test@example.test", "commit", "--allow-empty", "-qm", "base")
+	m := &worktree.Manager{}
+	f.o.worktrees, f.o.branchWorktrees = m, m
+	f.o.dirs.WorktreesDir = t.TempDir()
+	req := TaskRequest{Title: "Pipeline", Brief: "Write a file", Writer: ComparisonRuntime{Driver: "codex", Model: "gpt-5"}, Reviewer: ComparisonRuntime{Driver: "claude", Model: "claude-sonnet-4"}}
+	task, err := f.o.CreateProjectTask(f.ctx, project, "", req)
+	f.check(err)
+	task, err = f.o.MutateProjectTask(f.ctx, project, task.ID, "start", task.Revision)
+	f.check(err)
+	for range 2 {
+		f.o.reconcileTask(f.ctx, *task)
+		task, err = f.d.GetProjectTask(project, task.ID)
+		f.check(err)
+		if task.State == "blocked" {
+			t.Fatal(task.BlockedReason)
+		}
+	}
+	if task.WorkerThreadID == "" {
+		t.Fatal("stage missing")
+	}
+	offer = f.read(c, "turn.offer")
+	if offer["thread_id"] != task.WorkerThreadID || offer["pin_runtime"] != true || offer["exec_policy"].(wire)["runner_bridge"] != f.id || f.local.Load() != 0 {
+		t.Fatal("stage escaped placement")
+	}
+	f.accept(c, offer)
+	f.send(c, wire{"type": "turn.finished", "turn_id": offer["turn_id"]})
+	waitIdle(t, f.o, task.WorkerThreadID)
+}
+
+func TestRunnerPolicyHeartbeat(t *testing.T) {
+	o, d, driver, s := heartbeatFixture(t)
+	if _, err := d.UpdateProject(testProject, model.ProjectPatch{ExecPolicy: &model.ExecutionPolicy{RunnerBridge: "isolated"}}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := o.RunSchedule(*s); err != nil {
+		t.Fatal(err)
+	}
+	heartbeatFailure(t, d)
+	r, err := o.RunSchedule(*s)
+	if err != nil || r.State != "blocked" || !strings.Contains(r.Error, "runner_bridge") {
+		t.Fatalf("heartbeat did not fail closed: %+v %v", r, err)
+	}
+	assertNoRun(t, driver)
+}
+
+func TestRunnerPolicySteerAndBusyAdmission(t *testing.T) {
+	f := newBridgeFixture(t, "runner")
+	_, err := f.o.AssignBridge(f.w.ID, "")
+	f.check(err)
+	f.execPolicy = true
+	f.drivers = []model.BridgeDriverCapability{
+		{Name: "claude", LoggedIn: true, Models: []string{"example"}},
+		{Name: "codex", LoggedIn: true, Models: []string{"alternate"}, Efforts: []string{"high"}},
+	}
+	c, _ := f.connect("policy", 0)
+	_, err = f.d.UpdateProject(f.w.ProjectID, model.ProjectPatch{ExecPolicy: &model.ExecutionPolicy{RunnerBridge: f.id}})
+	f.check(err)
+	submit := func(opts UserMessageOptions) error {
+		_, err := f.o.SubmitUserMessageWithOptions(f.ctx, f.w.ID, opts)
+		return err
+	}
+	f.check(submit(UserMessageOptions{Prompt: "original", Driver: "codex", Model: "alternate", Effort: new("high")}))
+	first := f.read(c, "turn.offer")
+	for _, opts := range []UserMessageOptions{{Driver: "absent"}, {Model: "absent"}, {Effort: new("absent")}} {
+		opts.Prompt, opts.Mode = "unsupported", "queue"
+		if err := submit(opts); err != ErrBridgeRuntime {
+			t.Fatalf("busy admission: %v", err)
+		}
+	}
+	queue, err := f.d.ListQueuedTurns(f.w.ID)
+	f.check(err)
+	if len(queue) != 1 {
+		t.Fatal("invalid turn reached queue")
+	}
+	f.check(submit(UserMessageOptions{Mode: "steer", Prompt: "correction"}))
+	next := f.read(c, "turn.offer")
+	if first["turn_id"] == next["turn_id"] || next["prompt"] != "original\n\ncorrection" || next["driver"] != "codex" || next["model"] != "alternate" || next["effort"] != "high" {
+		t.Fatalf("replacement lost prompt or runtime: %q %v %v %v", next["prompt"], next["driver"], next["model"], next["effort"])
+	}
+	f.o.mu.Lock()
+	ids := slices.Clone(f.o.threads[f.w.ID].active.input.queueIDs)
+	f.o.mu.Unlock()
+	if len(ids) != 2 || ids[0] != queue[0].ID {
+		t.Fatal("lost original queue reservation")
+	}
+	f.accept(c, next)
+	f.send(c, wire{"type": "turn.finished", "turn_id": next["turn_id"]})
+	waitIdle(t, f.o, f.w.ID)
+	queue, err = f.d.ListQueuedTurns(f.w.ID)
+	f.check(err)
+	if len(queue) != 0 || f.local.Load() != 0 {
+		t.Fatal("steer did not commit on runner")
+	}
+}
+
+func TestRunnerPolicyComparisonRecovery(t *testing.T) {
+	f := newBridgeFixture(t, "runner")
+	f.execPolicy = true
+	c, _ := f.connect("policy", 0)
+	_, err := f.d.UpdateProject(f.w.ProjectID, model.ProjectPatch{ExecPolicy: &model.ExecutionPolicy{RunnerBridge: f.id}})
+	f.check(err)
+	w := model.Thread{ProjectID: f.w.ProjectID, ParentThreadID: f.w.ParentThreadID, Role: "worker", Driver: "claude", Model: "example", WorkspaceMode: "shared", Workdir: f.w.Workdir, AccessMode: model.AccessReadOnly, PinRuntime: true}
+	workers := []model.Thread{w}
+	g, err := f.d.CreateComparison(model.WorkerComparison{ProjectID: w.ProjectID, ParentThreadID: *w.ParentThreadID, Prompt: "review"}, workers)
+	f.check(err)
+	id := workers[0].ID
+	_, err = f.d.EnqueueQueuedTurn(model.QueuedTurn{ThreadID: id, ProjectID: w.ProjectID, Content: "review"})
+	f.check(err)
+	f.o.mu.Lock()
+	err = f.o.recoverComparisonsLocked(w.ProjectID)
+	active := f.o.threads[id] != nil && f.o.threads[id].active != nil
+	f.o.mu.Unlock()
+	f.check(err)
+	if !active {
+		t.Fatal("queued candidate marked terminal on restart")
+	}
+	current, err := f.d.GetComparison(g.ID, false)
+	f.check(err)
+	if current.Candidates[0].Status != "running" {
+		t.Fatal("unexpected terminal candidate")
+	}
+	offer := f.read(c, "turn.offer")
+	if offer["thread_id"] != id || f.local.Load() != 0 {
+		t.Fatal("candidate escaped policy")
+	}
+	f.accept(c, offer)
+	f.send(c, wire{"type": "turn.finished", "turn_id": offer["turn_id"]})
+	waitIdle(t, f.o, id)
+}
+
+func TestRunnerPolicySandboxResume(t *testing.T) {
+	for _, persist := range []bool{false, true} {
+		f := newBridgeFixture(t, "runner")
+		f.execPolicy, f.bwrap = true, true
+		f.drivers = []model.BridgeDriverCapability{{Name: "claude", LoggedIn: true, Models: []string{"example"}, PersistentSession: persist}}
+		c, _ := f.connect("policy", 0)
+		_, err := f.d.UpdateProject(f.w.ProjectID, model.ProjectPatch{ExecPolicy: &model.ExecutionPolicy{RunnerBridge: f.id, SandboxMode: "bwrap"}})
+		f.check(err)
+		_, err = f.d.UpdateThread(f.w.ID, model.ThreadPatch{RemoteSessionID: new("previous")})
+		f.check(err)
+		_, err = f.o.SubmitUserMessageWithOptions(f.ctx, f.w.ID, UserMessageOptions{Prompt: "continue"})
+		f.check(err)
+		offer := f.read(c, "turn.offer")
+		want := ""
+		if persist {
+			want = "previous"
+		}
+		if offer["remote_session_id"] != want {
+			t.Fatalf("persistent=%v got %v", persist, offer["remote_session_id"])
+		}
+		f.accept(c, offer)
+		f.send(c, wire{"type": "turn.finished", "turn_id": offer["turn_id"]})
+		waitIdle(t, f.o, f.w.ID)
 	}
 }

@@ -2542,7 +2542,7 @@ const exposeAppHelpers = `
     loadBoard, saveBoard, wireBoard, syncThreadRefLinks, syncWorkerBadges,
     stubFilePreview(open) { preview.openFile = open; },
     buildMessageHoverChrome, replyAuthorLabel, ensureLiveMessage,
-    renderMessageElement, channelBadges, reconcileMessageOrder, renderConnectedInstances, renderRemotePeers,
+    renderMessageElement, channelBadges, isExternalMessage, reconcileMessageOrder, renderConnectedInstances, renderRemotePeers,
     federationDraftButton, fedError, configureFederation, renderFederation,
     setMediaProject(projectId) { state.activeProjectId = projectId; },
     isVideoAttachment, renderLibrary,
@@ -9266,6 +9266,7 @@ const paneEl = (id) => {
   if (!paneEls.has(id)) paneEls.set(id, makeEl());
   return paneEls.get(id);
 };
+paneEl("channel-view").append(makeEl("button"), makeEl("button"));
 paneEl("composer-preview").classList.add("hidden");
 paneEl("composer-slash-menu").classList.add("hidden");
 paneEl("composer-wrap").classList.remove("hidden");
@@ -9966,6 +9967,23 @@ sandbox.window.WebSocket = FakeWebSocket;
   console.error(err);
   process.exit(1);
 });
+""")
+
+    def test_external_conversation_filter(self) -> None:
+        self.run_frontend_node(r"""
+const {isExternalMessage} = win.helpers;
+const outbound = (role, mode, delivery_status) => ({role, channel_origin: {outbound: {mode, delivery_status}}});
+assert.ok(isExternalMessage({role: "user", channel_origin: {source: {sender: {}}}}));
+assert.ok(isExternalMessage({role: "channel_outbound"}));
+for (const role of ["assistant", "channel_outbound"]) {
+  assert.ok(!isExternalMessage(outbound(role, "silent", "suppressed")));
+  for (const status of ["pending", "sent", "dead", "recorded"]) {
+    assert.ok(isExternalMessage(outbound(role, status === "recorded" ? "mirrored" : "reply", status)));
+  }
+}
+for (const role of ["user", "assistant", "system", "peer_request", "handoff", "worker_report"]) {
+  assert.ok(!isExternalMessage({role, content: "Internal"}));
+}
 """)
 
     def test_channel_delivery_and_stream_order(self) -> None:

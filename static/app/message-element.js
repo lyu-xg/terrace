@@ -550,7 +550,7 @@ import { preview } from "./boot.js";
       <span class="msg-time">${shortTime(outbound?.sent_at || m.created_at)}</span>
     `;
     wrap.appendChild(meta);
-    if (m.runtime_notice) {
+    if (!ctx.external && m.runtime_notice) {
       const notice = document.createElement("div");
       notice.className = "runtime-notice";
       notice.textContent = runtimeNotice(m.runtime_notice);
@@ -558,13 +558,13 @@ import { preview } from "./boot.js";
     }
     const contentRoot = wrap;
 
-    const isCoordAssistant = ctx.threadRole === "coordinator" && m.role === "assistant";
-    const act = buildActivityElement(pane, m, threadLookup, ctx.activityOpen, {
+    const isCoordAssistant = !ctx.external && ctx.threadRole === "coordinator" && m.role === "assistant";
+    const act = !ctx.external && buildActivityElement(pane, m, threadLookup, ctx.activityOpen, {
       hideDispatchStrip: isCoordAssistant,
     });
     if (act) {
       wrap.appendChild(act);
-    } else if (m.role === "assistant" && m.status === "streaming") {
+    } else if (!ctx.external && m.role === "assistant" && m.status === "streaming") {
       wrap.appendChild(buildLiveStatusElement(m));
     }
 
@@ -684,8 +684,10 @@ import { preview } from "./boot.js";
       });
       wrap.appendChild(context);
     }
-    appendMessageApprovals(wrap, m, pane.activeThreadId);
-    appendMessageChoices(wrap, m, pane);
+    if (!ctx.external) {
+      appendMessageApprovals(wrap, m, pane.activeThreadId);
+      appendMessageChoices(wrap, m, pane);
+    }
     if (m.role === "user" && m.status !== "streaming" && !m._optimistic) {
       wrap.appendChild(buildBlockHoverBar(pane, m, { isUser: true }));
     }

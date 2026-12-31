@@ -8,7 +8,7 @@ import { apiJson } from "./format.js";
 import { getActiveThread } from "./sidebar-threads.js";
 import {
   clearMessageJump, messageBottomGap, syncMessageScrollState, updateScrollBottomButton, jumpToMessageBottom,
-  renderMessages,
+  renderMessages, setChannelView,
 } from "./timeline.js";
 import { hydratePane } from "./navigation.js";
 import { focusComposerInput } from "./composer-input.js";
@@ -801,6 +801,7 @@ import { markAsk, syncAskHighlight } from "./ask-highlight.js";
       }
       return false;
     }
+    if (pane.externalView) setChannelView(pane, false);
     const box = pane.el("messages-container");
     const selector = `[data-msg-id="${CSS.escape(source)}"]`;
     let row = box.querySelector(selector);

@@ -10,7 +10,7 @@ import { displayAuthorLabel, shortTime, fullTime, formatRelativeTime } from "./f
 import { getActiveThread } from "./sidebar-threads.js";
 import { canForkCoordinator, forkCoordinator } from "./thread-modals.js";
 import { firstLinePreview } from "./chat-header.js";
-import { clearMessageJump, markUnreadFromMessage, updateScrollBottomButton } from "./timeline.js";
+import { activeConversationMessages, setChannelView, clearMessageJump, markUnreadFromMessage, updateScrollBottomButton } from "./timeline.js";
 import { focusComposerInput } from "./composer-input.js";
 import { resizeComposerInput, setComposerPreview } from "./composer.js";
 import { canQuickReply, sendQuickReply, canExplainMessage, explainInWorker, EXPLAIN_SVG } from "./message-selection.js";
@@ -580,8 +580,19 @@ import { canQuickReply, sendQuickReply, canExplainMessage, explainInWorker, EXPL
     if (!pane || !norm) return;
     const box = pane.el("messages-container");
     if (!box) return;
-    const row = box.querySelector(`[data-message-id="${CSS.escape(norm.message_id)}"]`) ||
-      box.querySelector(`[data-msg-id="${CSS.escape(norm.message_id)}"]`);
+    const id = CSS.escape(norm.message_id);
+    const findRow = () => box.querySelector(`[data-message-id="${id}"]`) ||
+      box.querySelector(`[data-msg-id="${id}"]`);
+    let row = findRow();
+    if (!row && pane.externalView) {
+      const matches = m => m.id === norm.message_id;
+      const search = pane.messageSearch;
+      if (activeConversationMessages(pane).some(matches) ||
+          (search?.threadId === pane.activeThreadId && search.earlier?.some(matches))) {
+        setChannelView(pane, false);
+        row = findRow();
+      }
+    }
     if (!row) {
       toast(tr("reply.targetUnavailable"));
       return;

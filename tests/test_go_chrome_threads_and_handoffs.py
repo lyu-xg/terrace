@@ -340,6 +340,130 @@ class GoChromeThreadsAndHandoffsTest(go_chrome_harness.GoChromeTest):
                                      [(target["id"], room["id"], title)])
                     await self.close_project_page_popup(touch=mobile)
 
+    async def test_channel_conversation_view(self):
+        plain = self.new_project("Notebook")["coordinator"]["id"]
+        project = self.new_project("Studio")
+        pid = project["project"]["id"]
+        tid = self.api(f"/api/projects/{pid}/coordinators", "POST", {"title": "Print workshop"})["thread"]["id"]
+        self.api(f"/api/projects/{pid}/channel-bindings", "POST", {
+            "adapter_id": "mock", "conversation_id": "room", "conversation_kind": "group", "thread_id": tid,
+        })
+        self.seed_unread_transcript(tid, [
+            ("question", "user", "When does the print workshop start?", []),
+            ("admin", "user", "Check the studio calendar first.", []),
+            ("legacy", "assistant", "We start at **10:00** on Saturday. Materials are included.",
+             [{"name": "calendar", "status": "done", "parameters": {}}]),
+            ("private", "assistant", "Calendar verified. Studioledger updated.", []),
+            ("quiet", "assistant", "No follow-up needed.", []),
+            ("recorded", "channel_outbound", "Doors open at 9:45. Please use the courtyard entrance.", []),
+        ])
+        origins = {
+            "question": {"source": {"conversation": {"id": "room", "title": "Print club"},
+                                    "sender": {"name": "Alex", "role": "member"}}},
+            "legacy": {"outbound": {"mode": "reply", "delivery_status": "sent"}},
+            "quiet": {"outbound": {"mode": "silent", "delivery_status": "suppressed"}},
+            "recorded": {"outbound": {"mode": "mirrored", "delivery_status": "recorded"}},
+        }
+        with closing(sqlite3.connect(self.data / "projects.db")) as db, db:
+            db.executemany("UPDATE messages SET channel_origin_json=?, author_label=? WHERE id=?",
+                           [(json.dumps(origin), "Alex" if key == "question" else "Studio", key)
+                            for key, origin in origins.items()])
+            db.execute("UPDATE messages SET reply_to_json=? WHERE id='recorded'",
+                       (json.dumps({"message_id": "admin", "excerpt": "Check the studio calendar first."}),))
+            db.execute("UPDATE threads SET last_read_message_id='recorded', unread_count=0, read_watermark_set=1 WHERE id=?", (tid,))
+        await self.open(1280, 900, thread=plain)
+        await self.wait("q('#channel-view') && !q('#channel-view').checkVisibility()")
+        await self.cdp.eval_js(f"location.hash = '#thread/{tid}'")
+        all_rows = "Array.from(document.querySelectorAll('#message-list [data-msg-id]'), el => el.dataset.msgId).join(',')"
+        full = f"{all_rows} === 'question,admin,legacy,private,quiet,recorded' && q('[data-msg-id=legacy] .activity-fold')"
+        filtered = f"{all_rows} === 'question,legacy,recorded' && !q('#message-list .activity-fold')"
+        await self.wait(full)
+        await self.click("#channel-view button:last-child")
+        await self.wait(filtered)
+        await self.click("[data-msg-id=recorded] .msg-reply-quote")
+        await self.wait("q('[data-msg-id=admin].reply-jump-flash') && q('#channel-view button:first-child[aria-pressed=true]')")
+        await self.wait(full)
+        await self.click("#channel-view button:last-child")
+        await self.wait(filtered)
+        await self.click("#btn-mode-chat")
+        await self.wait("location.hash.startsWith('#chat') && !q('#channel-view').checkVisibility()")
+        await self.click("#btn-mode-projects")
+        await self.wait(filtered)
+        # Repeat while the first search highlight would still be active.
+        for attempt in range(2):
+            if attempt:
+                await self.click("#channel-view button:last-child")
+                await self.wait(filtered)
+            await self.press("k", 75, modifiers=2)
+            await self.fill("#quickjump-input", "Studioledger")
+            await self.click("#quickjump-messages [data-message-id=private]")
+            await self.wait("q('[data-msg-id=private].message-search-highlight') && q('#channel-view button:first-child[aria-pressed=true]')")
+        await self.cdp.set_viewport(390, 844, mobile=True)
+        await self.click("#channel-view button:last-child", touch=True)
+        await self.wait(filtered)
+        await self.wait("q('#btn-resolve-thread').checkVisibility()")
+        self.assertTrue(await self.cdp.eval_js("""(() => {
+            const header = document.querySelector('#channel-view').closest('header');
+            return header.scrollWidth <= header.clientWidth && header.querySelector('.chat-title-group').clientWidth > 75;
+        })()"""))
+        await self.click("#btn-header-more", touch=True)
+        await self.wait("q('#btn-menu-open-file').checkVisibility()")
+
+    async def test_channel_view_attention_jump(self):
+        (self.root / "choice-mode").touch()
+        project = self.new_project("Report format")
+        pid, tid = project["project"]["id"], project["coordinator"]["id"]
+        self.api(f"/api/projects/{pid}/channel-bindings", "POST", {
+            "adapter_id": "mock", "conversation_id": "room", "conversation_kind": "group", "thread_id": tid,
+        })
+        await self.open(thread=tid)
+        self.api(f"/api/threads/{tid}/messages", "POST", {"content": "Plan the report"})
+        await self.wait("q('.msg-wrap:not(.is-streaming) .choice-option') && !q('#btn-stop').checkVisibility()")
+        await self.click("#channel-view button:last-child")
+        await self.wait("!q('.choice-option') && q('#attention-jump').checkVisibility()")
+        await self.click("#attention-jump")
+        await self.wait("q('#channel-view button:first-child[aria-pressed=true]') && "
+                        "q('.choice-card .choice-option:focus')?.checkVisibility()")
+        self.assertFalse(await self.cdp.eval_js("!!document.querySelector('#toast-container .toast')"))
+
+    async def test_channel_view_empty_history_and_updates(self):
+        project = self.new_project("Workshop")
+        pid, tid = project["project"]["id"], project["coordinator"]["id"]
+        self.api(f"/api/projects/{pid}/channel-bindings", "POST", {
+            "adapter_id": "mock", "conversation_id": "room", "conversation_kind": "group", "thread_id": tid,
+        })
+        self.seed_unread_transcript(tid, [("early", "channel_outbound", "Registration opened.", [])] + [
+            (f"internal_{i}", "user", f"Check item {i}.", []) for i in range(45)
+        ])
+        await self.open(thread=tid)
+        await self.wait("q('[data-msg-id=internal_44]')")
+        await self.click("#channel-view button:last-child")
+        await self.wait("q('#message-list').innerText.includes('No channel conversations') && q('#btn-load-earlier').checkVisibility()")
+        await self.click("#message-list button")
+        await self.wait("q('[data-msg-id=internal_44]')")
+        await self.click("#channel-view button:last-child")
+        await self.click("#btn-load-earlier")
+        await self.wait("q('[data-msg-id=early]') && !q('[data-msg-id=internal_44]')")
+        status, body = self.channel_request("POST", "/channel/v1/outbound/send", {
+            "thread_id": tid, "content": "Two places remain.", "source_label": "Studio",
+            "content_kind": "markdown", "idempotency_key": "places"})
+        self.assertEqual(status, 200, body)
+        await self.wait("q('.role-channel_outbound [data-status=pending]')")
+        status, body = self.channel_request("GET", "/channel/v1/outbox?wait=3")
+        self.assertEqual(status, 200)
+        item, = json.loads(body)["items"]
+        status, _ = self.channel_request("POST", f"/channel/v1/outbox/{item['id']}/ack", {
+            "lease_id": item["lease_id"], "status": "sent", "platform_message_ids": ["places"]})
+        self.assertEqual(status, 200)
+        await self.wait("q('.role-channel_outbound [data-status=sent]') && !q('#message-list .role-user')")
+        self.set_reply("Yes, registration is open.", stream=True)
+        status, _ = self.channel_request("POST", "/channel/v1/events", {
+            "event_id": "ask", "message_ids": ["ask"], "reply_to_id": "ask",
+            "conversation": {"id": "room", "kind": "group", "title": "Print club"},
+            "sender": {"id": "guest", "name": "Alex", "tenant": "internal"}, "text": "Can I still register?"})
+        self.assertEqual(status, 200)
+        await self.wait("q('.role-user .msg-channel-source') && q('.role-assistant [data-status=pending]') && !q('#message-list .activity-fold')")
+
     async def test_channel_outbound(self):
         project = self.new_project("Release desk")
         pid, tid = project["project"]["id"], project["coordinator"]["id"]

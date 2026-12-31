@@ -2,7 +2,7 @@ import { messageChoices, choiceSignature, choiceAnswerFor } from "./choices.js";
 import {
   state, $, escHtml, i18n, tr, CHEVRON_SVG, REOPEN_SVG, CLOSE_SVG, HISTORY_UP_SVG, HISTORY_SPINNER_SVG,
   OLDER_LOAD_THRESHOLD_PX, OLDER_MESSAGES_PAGE_LIMIT, localReplyToByMsgId,
-  paneForThread, isPaneVisible, conversationPanes, findThread, threadApiPath, isChatThreadId,
+  paneForThread, isChatMode, isPaneVisible, conversationPanes, findThread, threadApiPath, isChatThreadId,
 } from "./state.js";
 import { getThreadLookup, renderMessageMarkdown, toast } from "./markdown.js";
 import { apiJson, shortTime, localDateKey, formatDateDividerLabel, buildDateDivider } from "./format.js";
@@ -224,6 +224,53 @@ import { preview } from "./boot.js";
       display.set(m.id, m);
     }
     return reconcileMessageOrder(Array.from(display.values()), getActiveThread(pane));
+  }
+
+  const externalViewThreads = new Set();
+
+  function forgetChannelView(threadId) {
+    externalViewThreads.delete(threadId);
+  }
+
+  function isExternalMessage(m) {
+    const { source, outbound } = m.channel_origin || {};
+    return outbound?.mode !== "silent" && Boolean(source || m.role === "channel_outbound" ||
+      (m.role === "assistant" && outbound));
+  }
+
+  function syncChannelView(pane, thread, messages = activeConversationMessages(pane)) {
+    const group = pane.el("channel-view");
+    if (!group) return false;
+    const id = pane.activeThreadId;
+    const search = pane.messageSearch?.threadId === id ? pane.messageSearch : null;
+    const earlier = search?.earlier || [];
+    const available = id && !isChatMode() && (thread?.channel_running_mode ||
+      messages.some(isExternalMessage) || earlier.some(isExternalMessage));
+    group.classList.toggle("hidden", !available);
+    if (!available) return false;
+
+    if (search?.pending && externalViewThreads.has(id)) {
+      const target = messages.find(m => m.id === search.id) || earlier.find(m => m.id === search.id);
+      if (target && !isExternalMessage(target)) externalViewThreads.delete(id);
+    }
+    const external = externalViewThreads.has(id);
+    const [allButton, externalButton] = group.children;
+    allButton.setAttribute("aria-pressed", String(!external));
+    externalButton.setAttribute("aria-pressed", String(external));
+    allButton.onclick ||= () => setChannelView(pane, false);
+    externalButton.onclick ||= () => setChannelView(pane, true);
+    return external;
+  }
+
+  function setChannelView(pane, external) {
+    const id = pane.activeThreadId;
+    if (externalViewThreads.has(id) === external) return;
+    if (external) externalViewThreads.add(id);
+    else externalViewThreads.delete(id);
+    releaseSearchFocus(pane);
+    if (pane.messageSearch) pane.messageSearch.highlight = false;
+    clearMessageJump(pane);
+    renderMessages(pane);
   }
 
   function isUnreadMessage(message) {
@@ -1146,7 +1193,7 @@ import { preview } from "./boot.js";
         m._optimistic ? 1 : 0,
         m.peer ? hashText(JSON.stringify(m.peer)) : 0,
         m.remote_peer ? hashText(JSON.stringify(m.remote_peer)) : 0,
-        m.channel_origin?.outbound?.delivery_status || "",
+        m.channel_origin ? hashText(JSON.stringify(m.channel_origin)) : 0,
         (m.content || "").length,
         hashText(m.content),
         toolCallsCount(m),
@@ -1170,6 +1217,8 @@ import { preview } from "./boot.js";
     return JSON.stringify([
       threadId || "",
       t?.role || "",
+      t?.channel_running_mode || "",
+      !isChatMode() && externalViewThreads.has(threadId),
       t?.status || "",
       t?.last_read_message_id ?? null,
       t ? Boolean(t.read_watermark_set) : null,
@@ -1221,7 +1270,7 @@ import { preview } from "./boot.js";
       m.peer ? hashText(JSON.stringify(m.peer)) : 0,
       m.remote_peer ? hashText(JSON.stringify(m.remote_peer)) : 0,
       m.author_label || "",
-      m.channel_origin?.outbound?.delivery_status || "",
+      m.channel_origin ? hashText(JSON.stringify(m.channel_origin)) : 0,
       JSON.stringify(m.runtime_notice),
       (m.content || "").length,
       hashText(m.content),
@@ -1253,6 +1302,7 @@ import { preview } from "./boot.js";
       pane.activeThreadId || "",
       state.activeProjectId || "",
       threadRole || "",
+      pane.externalView,
       t?.status === "resolved" ? 1 : 0,
       i18n?.getLang() || "",
       localDateKey(Date.now()),
@@ -1382,20 +1432,28 @@ import { preview } from "./boot.js";
     const position = captureConversationPosition(pane, box, { preserveHeightDelta });
     const prevScrollTop = box.scrollTop;
     const wasAtBottom = pane.stickToBottom;
-    const msgs = activeConversationMessages(pane);
+    const loaded = activeConversationMessages(pane);
     const t = getActiveThread(pane);
+    const external = syncChannelView(pane, t, loaded);
+    pane.externalView = external;
+    const msgs = external ? loaded.filter(isExternalMessage) : loaded;
     const threadRole = t?.role || "worker";
     const threadLookup = isChatThreadId(pane.activeThreadId) ? new Map() : getThreadLookup();
     const boundary = state.readDividerByThread[pane.activeThreadId];
-    if (boundary) boundary.shown = shouldShowReadDivider(boundary, msgs, threadRole, threadLookup);
+    if (boundary) boundary.shown = !external && shouldShowReadDivider(boundary, msgs, threadRole, threadLookup);
     const answerIds = pane.choiceAnswerIds = new Map();
-    const entries = groupTimelineItems(msgs, threadRole, boundary?.shown ? boundary.messageId : undefined, threadLookup, answerIds);
+    // External rows stand alone, even when an internal choice or check-in would group them.
+    const entriesFor = (rows, divider) => external
+      ? rows.map(m => ({ kind: "msg", item: { m, ctx: { threadRole, external } } }))
+      : groupTimelineItems(rows, threadRole, divider, threadLookup, answerIds);
+    const entries = entriesFor(msgs, boundary?.shown ? boundary.messageId : undefined);
     let renderedEarlier = [];
     if (pane.messageSearch?.threadId === pane.activeThreadId && pane.messageSearch.earlier.length) {
-      const recentIDs = new Set(msgs.map((m) => m.id));
+      const recentIDs = new Set(loaded.map((m) => m.id));
       renderedEarlier = pane.messageSearch.earlier.filter((m) => !recentIDs.has(m.id));
     }
-    const earlierEntries = groupTimelineItems(renderedEarlier, threadRole, undefined, threadLookup, answerIds);
+    if (external) renderedEarlier = renderedEarlier.filter(isExternalMessage);
+    const earlierEntries = entriesFor(renderedEarlier);
     renderWorkerPlan(pane, t);
     syncHistoryLoader(pane, { preserveScroll: false });
     if (!entries.length && !earlierEntries.length) {
@@ -1405,13 +1463,20 @@ import { preview } from "./boot.js";
       if (blockMoreMenuState.open && blockMoreMenuState.trigger && pane.root.contains(blockMoreMenuState.trigger)) {
         closeBlockMoreMenu();
       }
-      const hint =
-        t && t.role === "coordinator"
-          ? tr("thread.emptyCoordHint")
-          : tr("thread.emptyWorkerHint");
+      const hint = external
+        ? tr("channelView.empty")
+        : t?.role === "coordinator" ? tr("thread.emptyCoordHint") : tr("thread.emptyWorkerHint");
       delete list.dataset.renderScope;
       list.innerHTML = `<div style="max-width:600px;margin:60px auto;text-align:center;color:var(--text-muted)">${escHtml(hint)}</div>`;
-      pane.lastRenderedSignature = messagesRenderSignature(pane, pane.activeThreadId, msgs);
+      if (external) {
+        const restore = document.createElement("button");
+        restore.type = "button";
+        restore.className = "btn btn-ghost channel-view-restore";
+        restore.textContent = tr("channelView.restore");
+        restore.onclick = () => setChannelView(pane, false);
+        list.firstElementChild.append(document.createElement("br"), restore);
+      }
+      pane.lastRenderedSignature = messagesRenderSignature(pane, pane.activeThreadId, loaded);
       restoreConversationPosition(pane, box, position);
       syncLiveWorkTimers();
       return { incremental: false, appendedCount: 0, prependedCount: 0, patchedTail: false };
@@ -1644,7 +1709,7 @@ import { preview } from "./boot.js";
         }, remaining);
       }
     }
-    pane.lastRenderedSignature = messagesRenderSignature(pane, pane.activeThreadId, msgs);
+    pane.lastRenderedSignature = messagesRenderSignature(pane, pane.activeThreadId, loaded);
 
     const visibleNow = isPaneVisible(pane) && !document.hidden;
     const animateArrivals = Boolean(
@@ -1688,7 +1753,7 @@ import { preview } from "./boot.js";
     }
 
     syncLiveWorkTimers();
-    if (threadRole === "coordinator") {
+    if (!external && threadRole === "coordinator") {
       hydrateCoordinatorDispatchRows(pane, pane.activeThreadId, renderedEarlier.length ? [...renderedEarlier, ...msgs] : msgs, threadLookup);
     }
     return { incremental: didIncremental, appendedCount: appendedNodes.length, prependedCount, patchedTail: didTailPatch };
@@ -1715,6 +1780,10 @@ import { preview } from "./boot.js";
     const threadRole = t?.role || "worker";
     const box = pane.el("messages-container");
     const existing = box.querySelector(`[data-msg-id="${CSS.escape(messageId)}"]`);
+    if (pane.externalView) {
+      if (existing || isExternalMessage(m)) renderMessages(pane);
+      return;
+    }
     if (isHiddenTimelineMessage(m, threadRole)) {
       if (existing) renderMessages(pane);
       return;
@@ -1834,7 +1903,7 @@ import { preview } from "./boot.js";
 
 export {
   visibleMessageContent, isHiddenTimelineMessage, visibleChoiceSourceIds, visibleTimelineMessages, timelineMessageContext,
-  activeConversationMessages, isUnreadMessage, firstUnreadMessage, applyThreadRead,
+  syncChannelView, setChannelView, forgetChannelView, activeConversationMessages, isUnreadMessage, firstUnreadMessage, applyThreadRead,
   advanceSuppressedReadDivider, markVisibleThreadRead, prefersReducedMotion, clearMessageJump,
   finalizeMessageJump, scheduleMessageJumpSettle, searchMessageScrollTop, releaseSearchFocus, alignSearchMessage,
   leaveReadVisit, markUnreadFromMessage, dismissReadDivider, landAtReadDivider, maxMessageScrollTop,

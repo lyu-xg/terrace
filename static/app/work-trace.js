@@ -274,7 +274,7 @@ import { preview } from "./boot.js";
     const clean = s => plain(s).replace(/[\s:：.。#]+$/u, "");
     const chinese = (s) => /\p{Script=Han}/u.test(s);
     const clip = (s) => {
-      const limit = chinese(s) ? 34 : 64;
+      const limit = chinese(s) ? 80 : 160;
       const chars = Array.from(s);
       if (chars.length <= limit) return s;
       let prefix = chars.slice(0, limit - 1).join("");
@@ -311,10 +311,8 @@ import { preview } from "./boot.js";
       if (sentence.length >= (chinese(sentence) ? 8 : 10)) return clip(sentence);
     }
     if (sentences.length) return "";
-    const readable = s => s.length >= (chinese(s) ? 8 : 18);
-    const clause = paragraph.split(/[,，:：]|\s[—–-]\s/)[0].trim();
-    if (readable(clause)) return clip(clause);
-    return readable(paragraph) ? clip(paragraph) : "";
+    const streaming = clean(paragraph);
+    return streaming.length >= (chinese(streaming) ? 8 : 18) ? clip(streaming) : "";
   }
 
   function extractThinkingExcerpt(message) {

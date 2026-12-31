@@ -1137,6 +1137,57 @@ class GoChromeTranscriptAndScrollTest(go_chrome_harness.GoChromeTest):
                 await self.cdp.set_viewport(width, height, mobile=width == 390)
                 await self.assert_tool_rows_keep_natural_height()
 
+    async def test_live_thinking_excerpt_resizes_with_body_and_preserves_timer(self):
+        await self.open(1280, 800)
+        await self.click("#btn-mode-chat")
+        await self.wait("location.hash.startsWith('#chat/chat_') && q('#composer-wrap').checkVisibility()")
+        excerpt = "Comparing both routes, including the elevation gain and the distance to the lake"
+        (self.root / "hold-trace-completion").touch()
+        (self.root / "trace-steps.json").write_text(json.dumps([
+            {"step_type": "thinking", "step_index": 1, "text": excerpt},
+        ]))
+        await self.fill("#composer-input", "Which route should I take?")
+        await self.click("#btn-send")
+        await self.wait(f"q('.activity-fold.is-live .work-trace-label')?.textContent === {json.dumps(excerpt)}")
+        await self.wait("!q('.activity-fold.is-live > summary').classList.contains('is-morphing')")
+        try:
+            for width, height in ((1280, 800), (390, 844)):
+                await self.cdp.set_viewport(width, height, mobile=width == 390)
+                await self.wait(f"innerWidth === {width}")
+                for size in ("compact", "standard", "large"):
+                    await self.cdp.eval_js(f"""(() => {{
+                        const select = document.querySelector('#settings-font-size');
+                        select.value = '{size}';
+                        select.dispatchEvent(new Event('change'));
+                    }})()""")
+                    await self.wait(f"document.documentElement.dataset.fontSize === '{size}'")
+                    geometry = await self.cdp.eval_js("""(() => {
+                        const row = document.querySelector('.activity-fold.is-live > summary');
+                        const label = row.querySelector('.work-trace-label');
+                        const bounds = row.getBoundingClientRect();
+                        const tail = [...row.querySelectorAll('.work-trace-sep,.work-trace-elapsed,.work-trace-caret')];
+                        return {
+                            font: parseFloat(getComputedStyle(label).fontSize),
+                            body: parseFloat(getComputedStyle(row).getPropertyValue('--fs-body')),
+                            overflow: getComputedStyle(label).textOverflow,
+                            widths: [label.clientWidth, label.scrollWidth, bounds.width],
+                            truncated: label.scrollWidth > label.clientWidth,
+                            fits: label.clientWidth > 0 && bounds.right <= innerWidth && tail.length === 3 &&
+                                tail.every(el => {
+                                    const rect = el.getBoundingClientRect();
+                                    return getComputedStyle(el).fontSize === '13px' && rect.width > 0 &&
+                                        rect.right <= bounds.right + 0.5 && rect.top >= bounds.top &&
+                                        rect.bottom <= bounds.bottom && rect.left >= label.getBoundingClientRect().right;
+                                }),
+                        };
+                    })()""")
+                    self.assertEqual(geometry["font"], geometry["body"] - 0.5)
+                    self.assertEqual(geometry["overflow"], "ellipsis")
+                    self.assertEqual(geometry["truncated"], width == 390, (width, size, geometry))
+                    self.assertTrue(geometry["fits"], (width, size, geometry))
+        finally:
+            (self.root / "complete-trace").touch()
+
     async def test_chat_thinking_excerpt_rotates_and_reloads(self):
         await self.open()
         await self.click("#btn-mode-chat")
@@ -4246,7 +4297,7 @@ sys.stdin.readline()
                 return {
                     box: [box.width, box.height],
                     fits: fits && box.left >= live.getBoundingClientRect().left &&
-                        Math.abs(center.x - box.left - 10) < 0.1 && Math.abs(center.y - box.top - 10) < 0.1,
+                        Math.abs(center.x - box.left - box.width / 2) < 0.1 && Math.abs(center.y - box.top - box.height / 2) < 0.1,
                     filterDefsCount: document.querySelectorAll('#terrace-goo-orb').length,
                     mode: live.dataset.indicatorMode,
                     border: cs.borderWidth, shadow: cs.boxShadow, background: cs.backgroundColor,
@@ -4263,7 +4314,7 @@ sys.stdin.readline()
             self.assertEqual(thinking_check["shadow"], "none")
             self.assertEqual(thinking_check["background"], "rgba(0, 0, 0, 0)")
             self.assertEqual(thinking_check["stars"], 3)
-            self.assertEqual(thinking_check["box"], [20, 20])
+            self.assertEqual(thinking_check["box"], [22, 22])
             self.assertTrue(thinking_check["fits"], thinking_check)
             self.assertEqual(thinking_check["elapsedAriaHidden"], "true", thinking_check)
             self.assertEqual(thinking_check["audit"]["phaseRevealCount"], 0, thinking_check)
@@ -4283,10 +4334,10 @@ sys.stdin.readline()
                 const icon = summary.querySelector('.work-status-tool-ico svg.work-tool-svg').getBoundingClientRect();
                 return {
                     inlineWidth: summary.style.width,
-                    toolFits: box.width === 20 && box.height === 20 && icon.width > 0 && icon.height > 0 &&
+                    toolFits: box.width === 22 && box.height === 22 && icon.width > 0 && icon.height > 0 &&
                         icon.width <= box.width && icon.height <= box.height &&
-                        Math.abs(icon.left + icon.width / 2 - box.left - 10) < 0.1 &&
-                        Math.abs(icon.top + icon.height / 2 - box.top - 10) < 0.1,
+                        Math.abs(icon.left + icon.width / 2 - box.left - box.width / 2) < 0.1 &&
+                        Math.abs(icon.top + icon.height / 2 - box.top - box.height / 2) < 0.1,
                     orbOpacity: Number(getComputedStyle(summary.querySelector('.work-status-orb')).opacity),
                     toolOpacity: Number(getComputedStyle(summary.querySelector('.work-status-tool-ico')).opacity),
                 };

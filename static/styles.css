@@ -3698,8 +3698,8 @@ svg.ico.dispatch-step-ico.is-blocked {
 
 .work-stars {
   flex: none;
-  width: 20px;
-  height: 20px;
+  width: 22px;
+  height: 22px;
   color: var(--accent);
   animation: workOrbit 10s linear infinite;
 }
@@ -3726,8 +3726,8 @@ svg.ico.dispatch-step-ico.is-blocked {
   display: inline-flex;
   align-items: center;
   justify-content: center;
-  width: 20px;
-  height: 20px;
+  width: 22px;
+  height: 22px;
   flex: none;
   color: var(--text-secondary);
 }
@@ -3841,8 +3841,8 @@ svg.ico.dispatch-step-ico.is-blocked {
 }
 
 .work-status-tool-ico svg.ico.work-tool-svg {
-  width: 15px;
-  height: 15px;
+  width: 16px;
+  height: 16px;
   stroke-width: 1.75;
   color: var(--text-secondary);
 }
@@ -3914,17 +3914,17 @@ svg.ico.dispatch-step-ico.is-blocked {
   100% { background-position: -100% 0; }
 }
 
-.work-trace-sep {
+.work-trace-sep,
+.work-trace-elapsed,
+.activity-fold.is-live .work-trace-caret {
   flex: none;
-  color: var(--text-faint);
+  font-size: 13px;
+  color: var(--text-muted);
 }
 
 .work-trace-elapsed {
-  flex: none;
-  font-size: 0.92em;
   opacity: 0.8;
   font-variant-numeric: tabular-nums;
-  color: var(--text-muted);
 }
 
 /* Editorial Markdown Typography */
@@ -4687,6 +4687,8 @@ svg.ico.system-alert-icon {
 
 .work-live-status:not(.is-waiting),
 .activity-fold.is-live > summary {
+  font-size: calc(var(--fs-body) - 0.5px);
+  color: var(--text-secondary);
   gap: 7px;
   min-height: 30px;
   padding: 4px 0;

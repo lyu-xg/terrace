@@ -44,6 +44,7 @@ const lastMessageAt = `(SELECT max(m.created_at) FROM messages m WHERE m.thread_
 const threadColumns = threadInsertColumns + `, plan_json, read_watermark_manual, runtime_notice, history_after,
  COALESCE((SELECT bridge_id FROM bridge_workers WHERE thread_id=t.id),''),
  COALESCE((SELECT running_mode FROM channel_threads WHERE thread_id=t.id LIMIT 1),''),
+ COALESCE((SELECT b.outbound_mode FROM channel_threads c JOIN channel_bindings b ON b.id=c.binding_id WHERE c.thread_id=t.id LIMIT 1),''),
  (SELECT count(*) FROM channel_outbox WHERE thread_id=t.id AND status='dead'),
  EXISTS(SELECT 1 FROM channel_bindings WHERE thread_id=t.id AND disabled_at=''),
  COALESCE((SELECT handle_key FROM coordinator_handles WHERE thread_id=t.id AND retired_at IS NULL),''), ` + idleTurnStatus + `,
@@ -61,7 +62,7 @@ func scanThread(s scanner) (model.Thread, error) {
 	err := s.Scan(&t.ID, &t.ProjectID, &t.ParentThreadID, &t.Role, &t.Title, &t.Brief, &t.Status,
 		&t.Driver, &t.Model, &t.Effort, &t.WorkspaceMode, &t.Workdir, &t.BranchName, &t.BaseBranch,
 		&t.RemoteSessionID, &t.UnreadCount, &t.LastReadMessageID, &t.ReadWatermarkSet, &t.TotalInputTokens,
-		&t.TotalOutputTokens, &t.ContextTokens, &t.ContextWindow, &t.LastSummary, &t.CreatedAt, &t.UpdatedAt, &t.RepoID, &t.Repo, &t.RepoPath, &t.CheckoutPath, &t.WorktreeCleaned, &t.LandedHead, &t.LandingHead, &t.IsDefault, &t.Charter, &t.AccessMode, &t.BaseSHA, &t.PinRuntime, &plan, &t.ManualReadMarker, &notice, &t.HistoryAfter, &t.BridgeID, &t.ChannelMode, &t.ChannelDead, &t.ChannelMain, &t.Handle, &t.LastTurnStatus, &t.LastMessageAt, &burn)
+		&t.TotalOutputTokens, &t.ContextTokens, &t.ContextWindow, &t.LastSummary, &t.CreatedAt, &t.UpdatedAt, &t.RepoID, &t.Repo, &t.RepoPath, &t.CheckoutPath, &t.WorktreeCleaned, &t.LandedHead, &t.LandingHead, &t.IsDefault, &t.Charter, &t.AccessMode, &t.BaseSHA, &t.PinRuntime, &plan, &t.ManualReadMarker, &notice, &t.HistoryAfter, &t.BridgeID, &t.ChannelMode, &t.OutboundMode, &t.ChannelDead, &t.ChannelMain, &t.Handle, &t.LastTurnStatus, &t.LastMessageAt, &burn)
 	t.SetContextPressure(burn)
 	if err != nil {
 		return t, err

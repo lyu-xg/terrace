@@ -9,6 +9,7 @@ import (
 
 func removeExecPolicyMigration(t *testing.T, d *Database) {
 	t.Helper()
+	removeOutboundModeMigration(t, d)
 	_, err := d.conn.Exec(`ALTER TABLE projects DROP COLUMN exec_policy_json;
  ALTER TABLE channel_bindings DROP COLUMN exec_policy_json;
  DELETE FROM schema_migrations WHERE version=56`)
@@ -23,7 +24,7 @@ func TestExecPolicyUpgradeFrom55(t *testing.T) {
 	equal(t, v, 55)
 	check(t, d.migrate())
 	check(t, d.conn.QueryRow("SELECT max(version) FROM schema_migrations").Scan(&v))
-	equal(t, v, 56)
+	equal(t, v, outboundModeVersion)
 	p, err := d.GetProject(b.ProjectID)
 	check(t, err)
 	got, err := d.GetChannelBinding(b.ProjectID, b.ID)

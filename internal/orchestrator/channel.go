@@ -41,9 +41,19 @@ func (o *Orchestrator) BindChannel(b model.ChannelBinding, reset bool) (*model.C
 	return binding, err
 }
 func (o *Orchestrator) ConfigureChannel(project, id string, topic, running *string, owners *[]string, disable bool, policy ...*model.ExecutionPolicy) error {
+	patch := model.ChannelBindingPatch{Topic: topic, Running: running, Owners: owners, Disable: disable}
+	if len(policy) > 1 {
+		return model.ErrChannelInput
+	}
+	if len(policy) == 1 {
+		patch.ExecPolicy = policy[0]
+	}
+	return o.PatchChannel(project, id, patch)
+}
+func (o *Orchestrator) PatchChannel(project, id string, patch model.ChannelBindingPatch) error {
 	o.mu.Lock()
 	defer o.mu.Unlock()
-	if err := o.store.ConfigureChannelBinding(project, id, topic, running, owners, disable, policy...); err != nil {
+	if err := o.store.PatchChannelBinding(project, id, patch); err != nil {
 		return err
 	}
 	o.publishBindingThreadsLocked(project)
@@ -263,6 +273,9 @@ func (o *Orchestrator) noChannelReply(ctx context.Context, id mcp.Identity) (any
 	if turn.noReply {
 		return map[string]bool{"ok": true}, nil
 	}
+	if err := o.store.MarkChannelDecision(turn.input.origin.Delivery, true); err != nil {
+		return nil, err
+	}
 	if turn.detached != nil {
 		turn.detached.snapshot.NoReply = true
 		if err := o.saveDetachedStateLocked(turn, s.steers); err != nil {
@@ -405,12 +418,16 @@ const maxChannelSendsPerTurn = 5
 func channelSendInput(args map[string]any) (model.ChannelOutboundInput, error) {
 	in := model.ChannelOutboundInput{Mode: "proactive", ContentKind: "markdown", Send: &model.ChannelSendOptions{}}
 	for key, value := range args {
-		if key == "in_thread" {
+		if key == "in_thread" || key == "inherit_reply" {
 			v, ok := value.(bool)
 			if !ok {
-				return in, errors.New("in_thread must be a boolean")
+				return in, fmt.Errorf("%s must be a boolean", key)
 			}
-			in.Send.InThread = &v
+			if key == "inherit_reply" {
+				in.Send.InheritReply = &v
+			} else {
+				in.Send.InThread = &v
+			}
 			continue
 		}
 		v, ok := value.(string)
@@ -440,10 +457,6 @@ func channelSendInput(args map[string]any) (model.ChannelOutboundInput, error) {
 }
 
 func (o *Orchestrator) sendChannelMessage(ctx context.Context, id mcp.Identity, args map[string]any) (any, error) {
-	in, err := channelSendInput(args)
-	if err != nil {
-		return nil, err
-	}
 	o.mu.Lock()
 	defer o.mu.Unlock()
 	if err := ctx.Err(); err != nil {
@@ -461,11 +474,29 @@ func (o *Orchestrator) sendChannelMessage(ctx context.Context, id mcp.Identity, 
 	if turn.input.cause.IsExternal() {
 		return nil, errExternalRestricted
 	}
+	origin := turn.input.origin
+	if origin.FromChat() && origin.Delivery.CausalID != "" {
+		if err := o.store.MarkChannelDecision(origin.Delivery, false); err != nil {
+			return nil, err
+		}
+	}
+	in, err := channelSendInput(args)
+	if err != nil {
+		return nil, err
+	}
 	in.ThreadID, in.SourceMessageID = t.ID, turn.live.ID
-	if origin := turn.input.origin; origin != nil {
+	if origin != nil {
 		in.BindingID = origin.Delivery.BindingID
 		in.Send.Current = origin.Delivery.ChannelTarget
-		in.Send.InheritReply = !origin.FromChat()
+		// An adapter may use the topic root as its automatic reply anchor.
+		// Prefer the triggering platform message for a direct tool reply.
+		if origin.FromChat() && len(origin.Source.MessageIDs) > 0 && !slices.Contains(origin.Source.MessageIDs, in.Send.Current.ReplyToID) {
+			in.Send.Current.ReplyToID = origin.Source.MessageIDs[len(origin.Source.MessageIDs)-1]
+		}
+		if in.Send.InheritReply == nil {
+			in.Send.InheritReply = new(origin.FromChat())
+		}
+
 	}
 	in.Send.DuplicateOnly = turn.channelSends >= maxChannelSendsPerTurn
 	r, err := o.createChannelOutboundLocked(in)

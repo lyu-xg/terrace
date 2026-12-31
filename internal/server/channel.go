@@ -35,6 +35,15 @@ func channelError(err error) error {
 	}
 }
 
+type outboundModeInput struct{ value *string }
+
+func (m *outboundModeInput) UnmarshalJSON(data []byte) error {
+	if err := json.Unmarshal(data, &m.value); err != nil || m.value == nil {
+		return errors.New("outbound_mode must be a string")
+	}
+	return nil
+}
+
 func (s *Server) bindingAPI(w http.ResponseWriter, r *http.Request, operator bool) (any, error) {
 	project := projectID(r)
 	switch r.Method {
@@ -49,7 +58,8 @@ func (s *Server) bindingAPI(w http.ResponseWriter, r *http.Request, operator boo
 	case "POST":
 		var body struct {
 			model.ChannelBinding
-			ResetSession bool `json:"reset_session"`
+			Outbound     outboundModeInput `json:"outbound_mode"`
+			ResetSession bool              `json:"reset_session"`
 		}
 		if err := decodeBody(w, r, &body, jsonLimit, false); err != nil {
 			return nil, err
@@ -61,6 +71,14 @@ func (s *Server) bindingAPI(w http.ResponseWriter, r *http.Request, operator boo
 			if err := s.authorizeExecPolicy(r, body.ExecPolicy); err != nil {
 				return nil, err
 			}
+		}
+		// A serialized new binding carries the empty default. It cannot
+		// change an existing binding. Mode changes on PATCH still require the owner.
+		if body.Outbound.value != nil && *body.Outbound.value != "" {
+			if !operator && !s.isInstanceOwner(r, instanceOwnerSubject()) {
+				return nil, forbidden("Direct SSO as the instance owner is required for outbound_mode")
+			}
+			body.OutboundMode = *body.Outbound.value
 		}
 		body.ProjectID = project
 		if body.ThreadID == "" {
@@ -77,10 +95,11 @@ func (s *Server) bindingAPI(w http.ResponseWriter, r *http.Request, operator boo
 		return response{"binding": b}, channelError(err)
 	default:
 		var body struct {
-			Topic      *string         `json:"topic_mode"`
-			Running    *string         `json:"running_mode"`
-			Owners     *[]string       `json:"owner_ids"`
-			ExecPolicy execPolicyInput `json:"exec_policy"`
+			Outbound   outboundModeInput `json:"outbound_mode"`
+			Topic      *string           `json:"topic_mode"`
+			Running    *string           `json:"running_mode"`
+			Owners     *[]string         `json:"owner_ids"`
+			ExecPolicy execPolicyInput   `json:"exec_policy"`
 		}
 		disable := r.Method == "DELETE"
 		if !disable {
@@ -93,7 +112,10 @@ func (s *Server) bindingAPI(w http.ResponseWriter, r *http.Request, operator boo
 				return nil, err
 			}
 		}
-		err := s.orch.ConfigureChannel(project, r.PathValue("binding_id"), body.Topic, body.Running, body.Owners, disable, body.ExecPolicy.policy)
+		if body.Outbound.value != nil && !operator && !s.isInstanceOwner(r, instanceOwnerSubject()) {
+			return nil, forbidden("Direct SSO as the instance owner is required for outbound_mode")
+		}
+		err := s.orch.PatchChannel(project, r.PathValue("binding_id"), model.ChannelBindingPatch{Topic: body.Topic, Running: body.Running, Outbound: body.Outbound.value, Owners: body.Owners, Disable: disable, ExecPolicy: body.ExecPolicy.policy})
 		return response{"ok": true}, channelError(err)
 	}
 }

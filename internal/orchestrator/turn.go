@@ -1173,6 +1173,25 @@ func (o *Orchestrator) finishLocked(thread model.Thread, turn *activeTurn, strea
 			message.ChannelOrigin.Outbound = meta
 			patch.ChannelOrigin = message.ChannelOrigin
 		}
+		// Resolve the live binding inside the final write transaction. A
+		// detached snapshot or a long-running turn may predate a mode change.
+		failed := turn.reason == "guardrail" || turn.reason == "" && stream.hadError
+		origin := turn.input.origin
+		decision := message.Status == "done" && turn.reason == "" && !turn.channelSent && !turn.noReply &&
+			origin.FromChat() && !origin.Nudged && origin.Delivery.CausalID != "" &&
+			turn.input.senderRole == "user" && turn.input.scheduledKind() == "" && !turn.input.cause.IsExternal()
+		if failed || decision || meta.SilentReason == "channel_no_reply" {
+			if patch.ChannelFinish == nil {
+				patch.ChannelFinish = &model.ChannelFinish{}
+			}
+			patch.ChannelFinish.InternalFailure = failed
+			if decision {
+				patch.ChannelFinish.Decision = &model.QueuedTurn{
+					SenderRole: "channel_decision", AuthorLabel: "Terrace", Mode: "queue",
+					Content: channelDecisionPrompt, ChannelOrigin: origin, Cause: turn.input.cause,
+				}
+			}
+		}
 	}
 	if p := turn.input.peer; p != nil && turn.reason != "forwarded" && turn.reason != "asker_deleted" {
 		body := report
@@ -1263,10 +1282,15 @@ func (o *Orchestrator) finishLocked(thread model.Thread, turn *activeTurn, strea
 	if trip := turn.guard.Trip; trip != nil {
 		_, already := o.guards.open[latchKey(*trip)]
 		o.publishGuardLocked(model.GuardIncident{GuardTrip: *trip, ProjectID: thread.ProjectID, ThreadID: thread.ID, MessageID: message.ID})
-		if !already && !turn.noReply && thread.Role == "coordinator" && thread.ChannelMode != "" && turn.input.origin != nil && !turn.input.cause.IsExternal() && turn.channelSends < maxChannelSendsPerTurn {
+		suppressed := false
+		if f := patch.ChannelFinish; f != nil && f.Origin != nil && f.Origin.Outbound != nil {
+			reason := f.Origin.Outbound.SilentReason
+			suppressed = reason == "explicit" || reason == "binding_disabled"
+		}
+		if !already && !suppressed && !turn.noReply && thread.Role == "coordinator" && thread.ChannelMode != "" && turn.input.origin != nil && !turn.input.cause.IsExternal() && turn.channelSends < maxChannelSendsPerTurn {
 			dest := turn.input.origin.Delivery
 			if dest.BindingID != "" && dest.ConversationID != "" {
-				_, err := o.createChannelOutboundLocked(model.ChannelOutboundInput{Mode: "proactive", ThreadID: thread.ID, BindingID: dest.BindingID, ConversationID: dest.ConversationID, TopicID: dest.TopicID, RootID: dest.RootID, Content: trip.Alert(false), SourceLabel: "Terrace", SourceMessageID: message.ID, IdempotencyKey: "guardrail:" + trip.Incident})
+				_, err := o.createChannelOutboundLocked(model.ChannelOutboundInput{Mode: "proactive", Automatic: true, ThreadID: thread.ID, BindingID: dest.BindingID, ConversationID: dest.ConversationID, TopicID: dest.TopicID, RootID: dest.RootID, Content: trip.Alert(false), SourceLabel: "Terrace", SourceMessageID: message.ID, IdempotencyKey: "guardrail:" + trip.Incident})
 				logTurnError(thread.ID, "enqueue guardrail alert", err)
 			}
 		}
@@ -1405,7 +1429,12 @@ func interruptedContext(input turnInput, message *model.Message) string {
 		strings.ReplaceAll(body, "\n", "\n> ") + "\n\n[New instruction]\n"
 }
 
+const channelDecisionPrompt = "[Internal decision only] Explicit outbound mode is enabled. Your previous final text was not sent to the chat. Only decide whether to reply. Do not repeat the task. If a reply is needed, call channel_send. If silence was intentional, finish internally. There will be no further reminder."
+
 func turnPrompt(input turnInput) string {
+	if input.senderRole == "channel_decision" && input.origin != nil && input.origin.Nudged {
+		return channelDecisionPrompt
+	}
 	if input.remoteMessage() {
 		return remotePrompt(input)
 	}
@@ -1530,6 +1559,9 @@ func turnContext(input turnInput, thread model.Thread, intent string, headlessCo
 	}
 	if input.origin.FromChat() {
 		origin = "channel message"
+		if input.origin.Nudged {
+			origin = "internal channel reply decision"
+		}
 	}
 	if input.approvalReply {
 		if headlessCoord {
@@ -1549,8 +1581,11 @@ func turnContext(input turnInput, thread model.Thread, intent string, headlessCo
 			lines = append(lines, "[Terrace turn origin: "+origin+"]")
 		}
 	}
+	if thread.Role == "coordinator" && thread.OutboundMode == "explicit" {
+		lines = append(lines, "["+explicitChannelPrompt+"]")
+	}
 	if thread.Role == "coordinator" && input.origin != nil && !input.origin.FromChat() {
-		lines = append(lines, "[Reply destination: original chat conversation "+channelID(input.origin.Delivery.ConversationID)+". Final text stays internal and is NOT sent to the chat. Call channel_send when ready to report to the user (inherits original reply/topic).]")
+		lines = append(lines, "[Reply destination: original chat conversation "+channelID(input.origin.Delivery.ConversationID)+". Final text stays internal and is NOT sent to the chat. Call channel_send when ready to report to the user (set inherit_reply to true to quote the original message).]")
 	}
 	if input.origin.FromChat() {
 		lines = append(lines, channelContext(input.origin)...)

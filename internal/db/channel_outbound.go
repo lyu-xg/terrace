@@ -204,7 +204,7 @@ func routeChannelSend(tx *sql.Tx, b *model.ChannelBinding, in model.ChannelOutbo
 			}
 			thread = parent
 		}
-	} else if send.InheritReply && send.Current.ReplyToID != "" {
+	} else if send.InheritReply != nil && *send.InheritReply && send.Current.ReplyToID != "" {
 		// An inherited anchor can outlive the binding's message history.
 		// Ignore stale anchors, but never mask a storage failure.
 		parent, err := channelReplyThread(tx, b.ID, send.Current.ReplyToID)
@@ -287,6 +287,9 @@ func (d *Database) CreateChannelOutbound(in model.ChannelOutboundInput, ready mo
 		if err != nil {
 			return zero, err
 		}
+		if b.OutboundMode == "explicit" && in.Automatic {
+			return zero, fmt.Errorf("%w: automatic alerts disabled in explicit mode", model.ErrChannelInput)
+		}
 		if in.OpenTopic && (!routesTopics(b.TopicMode) || (in.ThreadID != "" && in.ThreadID != b.ThreadID)) {
 			return zero, fmt.Errorf("%w: open_topic requires the base thread of a per_topic or on_reply binding", model.ErrChannelInput)
 		}
@@ -356,7 +359,7 @@ func (d *Database) CreateChannelOutbound(in model.ChannelOutboundInput, ready mo
 		}
 		r.Status = "recorded"
 		meta := &model.ChannelOutbound{
-			ViaTool: in.Send != nil, ThreadContext: in.ThreadContext,
+			Automatic: in.Automatic, ViaTool: in.Send != nil, ThreadContext: in.ThreadContext,
 			Mode: in.Mode, SourceLabel: in.SourceLabel, ContentKind: in.ContentKind,
 			PlatformMessageIDs: in.PlatformMessageIDs, SentAt: in.SentAt,
 			SourceMessageID: in.SourceMessageID, DeliveryStatus: "recorded",

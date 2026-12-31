@@ -431,9 +431,10 @@ var forwardRequest = defineTool("forward_request", "Transfer this incoming ask t
 
 var channelNoReply = defineTool("channel_no_reply", "Stay silent on a direct channel message by suppressing its automatic final reply on success. Background updates already stay internal.", nil)
 
-var channelSend = defineTool("channel_send", "Queue a message to this Coordinator's bound conversation or topic. Up to five sends per turn. A queued or duplicate send suppresses the automatic final reply to the current channel message. On background updates, final text stays internal. Use this tool to report to the user in the original reply or topic by default.", map[string]toolProperty{
+var channelSend = defineTool("channel_send", "Queue a message to this Coordinator's bound conversation or topic. Up to five sends per turn. A queued or duplicate send suppresses the automatic final reply to the current channel message. On background updates, final text stays internal. In explicit outbound mode only channel_send reaches the chat.", map[string]toolProperty{
 	"text":                {Type: "string", MaxLength: 16 << 10, Description: "Nonempty UTF-8 message, at most 16 KiB."},
 	"content_kind":        {Type: "string", Enum: []string{"markdown", "text"}, Default: "markdown"},
+	"inherit_reply":       {Type: "boolean", Description: "Quote the triggering message by default on direct chat turns only. Set false to omit that reference. An explicit reply_to_message_id wins."},
 	"reply_to_message_id": {Type: "string", Description: "A known platform message ID in the bound conversation or current topic."},
 	"in_thread":           {Type: "boolean", Description: "Reply in a thread instead of quoting the specified message. Requires reply_to_message_id."},
 	"idempotency_key":     {Type: "string", Description: "Reuse this key within the binding to retry a send without delivering it twice."},

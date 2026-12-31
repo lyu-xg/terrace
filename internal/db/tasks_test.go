@@ -38,7 +38,7 @@ func TestProjectTasksMigration(t *testing.T) {
 		t.Fatal("unsafe upgrade")
 	}
 	check(t, d.conn.QueryRow("SELECT max(version) FROM schema_migrations").Scan(&v))
-	equal(t, v, execPolicyVersion)
+	equal(t, v, outboundModeVersion)
 }
 func TestTaskGraph(t *testing.T) {
 	d := openTestDB(t)

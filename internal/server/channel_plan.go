@@ -67,6 +67,26 @@ func (s *Server) bindingRoutes(mux *http.ServeMux, web bool) {
 	route(mux, "POST /api/channel-bindings/apply", wrap(s.localChannelAPI, true))
 	// The dedicated operator listener authenticates root via Unix peer credentials.
 	bindings := func(w http.ResponseWriter, r *http.Request) (any, error) { return s.bindingAPI(w, r, !web) }
+	alerts := wrap(func(w http.ResponseWriter, r *http.Request) (any, error) {
+		w.Header().Set("Cache-Control", "no-store")
+		if web && !s.isInstanceOwner(r, instanceOwnerSubject()) {
+			return nil, forbidden("Direct SSO as the instance owner is required")
+		}
+		if _, err := s.project(r); err != nil {
+			return nil, err
+		}
+		if r.Method == http.MethodPost {
+			ok, err := s.store.AckChannelOpsAlert(projectID(r), r.PathValue("alert_id"))
+			if err == nil && !ok {
+				return nil, notFound("Alert not found")
+			}
+			return response{"ok": ok}, err
+		}
+		rows, err := s.store.ListChannelOpsAlerts(projectID(r), r.URL.Query().Get("unacked") == "true")
+		return response{"alerts": rows}, err
+	}, false)
+	route(mux, "GET /api/projects/{project_id}/channel-ops-alerts", alerts)
+	route(mux, "POST /api/projects/{project_id}/channel-ops-alerts/{alert_id}/ack", alerts)
 	route(mux, "GET /api/projects/{project_id}/channel-bindings", wrap(bindings, false))
 	route(mux, "POST /api/projects/{project_id}/channel-bindings", wrap(bindings, false))
 	route(mux, "PATCH /api/projects/{project_id}/channel-bindings/{binding_id}", wrap(bindings, false))

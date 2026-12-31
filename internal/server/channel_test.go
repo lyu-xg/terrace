@@ -369,3 +369,62 @@ func TestAdapterDiscoveryProjection(t *testing.T) {
 	op.expect(t, "GET", "/api/projects", nil, 404)
 	op.expect(t, "GET", "/channel/v1/bindings", nil, 404)
 }
+
+func TestExplicitOutboundOwner(t *testing.T) {
+	t.Setenv("TERRACE_OWNER_SUBJECT", "sso:owner")
+	headers := map[string]string{"X-SSO-User": "Owner", "X-SSO-Sub": "sso:other", "Origin": "https://test.example"}
+	f := setup(t, func(c *config.Config) {
+		c.RequireSSO = true
+		c.TrustedProxies = []string{"127.0.0.1/32"}
+		c.ExpectedOrigin = headers["Origin"]
+	}, "")
+	p, c, err := f.store.CreateProject(model.Project{Name: "Example", WorkspacePath: t.TempDir()})
+	must(t, err)
+	b, err := f.store.CreateChannelBinding(model.ChannelBinding{ProjectID: p.ID, ThreadID: c.ID, AdapterID: "mock", ConversationID: "room", ConversationKind: "group"}, false)
+	must(t, err)
+	base := "/api/projects/" + p.ID
+	bindings := base + "/channel-bindings"
+	alerts := base + "/channel-ops-alerts"
+	patch := func(body string, code int) {
+		t.Helper()
+		f.raw("PATCH", bindings+"/"+b.ID, strings.NewReader(body), headers, code)
+	}
+	const enable = `{"outbound_mode":"explicit"}`
+	patch(enable, 403)
+	patch(`{"outbound_mode":""}`, 403)
+	patch(`{"outbound_mode":"legacy"}`, 403)
+	f.raw("POST", bindings, strings.NewReader(enable), headers, 403)
+	f.raw("GET", alerts, nil, headers, 403)
+	f.raw("POST", alerts+"/unknown/ack", strings.NewReader("{}"), headers, 403)
+	adapter := fakeAdapter{f.s.ChannelHandler(map[string]string{"mock": "test-token"}), "test-token"}
+	adapter.expect(t, "GET", alerts, nil, 404)
+	adapter.expect(t, "PATCH", bindings+"/"+b.ID, response{"outbound_mode": "explicit"}, 404)
+	headers["X-SSO-Sub"] = "sso:owner"
+	for _, bad := range []string{`null`, `"automatic"`, `true`} {
+		patch(`{"outbound_mode":`+bad+`}`, 400)
+	}
+	for _, mode := range []string{"legacy", "", "explicit"} {
+		patch(`{"outbound_mode":"`+mode+`"}`, 200)
+		patch(`{"running_mode":"steer"}`, 200)
+		data, _ := f.raw("GET", bindings, nil, headers, 200)
+		inv := decodeResponse[model.ChannelInventory](t, data)
+		if len(inv.Bindings) != 1 || inv.Bindings[0].OutboundMode != mode {
+			t.Fatal(inv.Bindings)
+		}
+	}
+	m, err := f.store.CreateMessage(model.Message{ThreadID: c.ID, Role: "assistant", Status: "streaming", ChannelOrigin: &model.ChannelOrigin{Delivery: model.ChannelDelivery{BindingID: b.ID, CausalID: "delivery"}}}, nil)
+	must(t, err)
+	must(t, f.store.UpdateMessage(m.ID, model.MessagePatch{Status: new("error"), ChannelFinish: &model.ChannelFinish{Kind: "turn_failed"}}))
+	read := func() []model.ChannelOpsAlert {
+		data, _ := f.raw("GET", alerts+"?unacked=true", nil, headers, 200)
+		return decodeResponse[struct{ Alerts []model.ChannelOpsAlert }](t, data).Alerts
+	}
+	list := read()
+	if len(list) != 1 || list[0].DeliveryID != "delivery" {
+		t.Fatal(list)
+	}
+	f.raw("POST", alerts+"/"+list[0].ID+"/ack", strings.NewReader("{}"), headers, 200)
+	if len(read()) != 0 {
+		t.Fatal("alert still open")
+	}
+}

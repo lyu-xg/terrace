@@ -128,3 +128,29 @@ CREATE TABLE IF NOT EXISTS schema_migrations (
     version INTEGER PRIMARY KEY,
     applied_at TEXT NOT NULL
 );
+
+-- Schema 57. Delivery IDs are the binding-scoped causal IDs of inbound turns.
+CREATE TABLE IF NOT EXISTS channel_delivery_state (
+    binding_id TEXT NOT NULL REFERENCES channel_bindings(id) ON DELETE CASCADE,
+    delivery_id TEXT NOT NULL,
+    nudge_sent_at TEXT NOT NULL DEFAULT '',
+    send_called_at TEXT NOT NULL DEFAULT '',
+    PRIMARY KEY (binding_id, delivery_id)
+);
+
+CREATE TABLE IF NOT EXISTS channel_ops_alerts (
+    id TEXT PRIMARY KEY,
+    project_id TEXT NOT NULL REFERENCES projects(id) ON DELETE CASCADE,
+    binding_id TEXT NOT NULL REFERENCES channel_bindings(id) ON DELETE CASCADE,
+    thread_id TEXT NOT NULL,
+    delivery_id TEXT NOT NULL,
+    message_id TEXT NOT NULL,
+    kind TEXT NOT NULL,
+    summary TEXT NOT NULL,
+    detail TEXT NOT NULL DEFAULT '',
+    created_at TEXT NOT NULL,
+    acked_at TEXT NOT NULL DEFAULT '',
+    UNIQUE (binding_id, message_id, kind)
+);
+CREATE INDEX IF NOT EXISTS idx_channel_ops_project ON channel_ops_alerts(project_id, created_at, id);
+CREATE INDEX IF NOT EXISTS idx_channel_ops_unacked ON channel_ops_alerts(project_id, created_at, id) WHERE acked_at='';

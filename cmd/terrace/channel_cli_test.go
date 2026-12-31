@@ -88,6 +88,55 @@ func TestChannelCLIAutoBindRunningMode(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
+		t.Run("outbound mode and alerts", func(t *testing.T) {
+			command := func(cmd string, fail bool, args ...string) []byte {
+				t.Helper()
+				child := exec.CommandContext(t.Context(), bin, append([]string{"channel", cmd, "--server", socket, "--project", p.ID}, args...)...)
+				child.Env = append(os.Environ(), "GORACE=atexit_sleep_ms=0")
+				data, err := child.CombinedOutput()
+				if (err != nil) != fail {
+					t.Fatalf("%s: %v %s", cmd, err, data)
+				}
+				return data
+			}
+			for _, mode := range []string{"legacy", "invalid", "explicit"} {
+				command("configure", mode == "invalid", "--binding", b.ID, "--outbound-mode", mode)
+			}
+			got, err := store.GetChannelBinding(p.ID, b.ID)
+			if err != nil || got.OutboundMode != "explicit" {
+				t.Fatal(got, err)
+			}
+			command("configure", false, "--binding", b.ID, "--topic-mode", "on_reply")
+			child := exec.CommandContext(t.Context(), bin, "channel", "send", "--server", socket, "--binding", b.ID, "--new-topic", "--text", "Opening", "--json")
+			child.Env = append(os.Environ(), "GORACE=atexit_sleep_ms=0")
+			data, err := child.CombinedOutput()
+			if err != nil {
+				t.Fatal(err, string(data))
+			}
+			var sent model.ChannelOutboundResult
+			if err := json.Unmarshal(data, &sent); err != nil || sent.Status != "queued" || !sent.Created || sent.ThreadID == coord.ID {
+				t.Fatal(err, sent)
+			}
+			items, _, err := store.ClaimChannelOutbox(b.AdapterID, 10)
+			if err != nil || len(items) != 1 || items[0].ID != sent.OutboxID || items[0].Content != "Opening" {
+				t.Fatal(err, items)
+			}
+			m, err := store.CreateMessage(model.Message{ThreadID: coord.ID, Role: "assistant", Status: "streaming", ChannelOrigin: &model.ChannelOrigin{Delivery: model.ChannelDelivery{BindingID: b.ID, CausalID: "delivery"}}}, nil)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if err := store.UpdateMessage(m.ID, model.MessagePatch{Status: new("error"), ChannelFinish: &model.ChannelFinish{Kind: "turn_failed"}}); err != nil {
+				t.Fatal(err)
+			}
+			var alerts []model.ChannelOpsAlert
+			if err := json.Unmarshal(command("alerts", false, "--unacked"), &alerts); err != nil || len(alerts) != 1 {
+				t.Fatal(err, alerts)
+			}
+			command("alerts", false, "--ack", alerts[0].ID)
+			if got := strings.TrimSpace(string(command("alerts", false, "--unacked"))); got != "[]" {
+				t.Fatal(got)
+			}
+		})
 		for _, raw := range []string{`{"unrestricted":false}`, `null`, `{"env_set":{"LD_PRELOAD":"private-test-value"}}`} {
 			cmd := exec.CommandContext(t.Context(), bin, "channel", "configure", "--server", socket, "--project", p.ID, "--binding", b.ID, "--exec-policy", raw)
 			cmd.Env = append(os.Environ(), "GORACE=atexit_sleep_ms=0")

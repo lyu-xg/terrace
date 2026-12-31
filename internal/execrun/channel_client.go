@@ -107,3 +107,18 @@ func (c *ChannelClient) RecordChannelOutbound(ctx context.Context, input model.C
 	err := c.doJSON(ctx, http.MethodPost, "/api/channels/outbound/record", input, &out)
 	return out, err
 }
+
+func (c *ChannelClient) ChannelAlerts(ctx context.Context, project string, unacked bool, ack string) ([]model.ChannelOpsAlert, error) {
+	path := "/api/projects/" + url.PathEscape(project) + "/channel-ops-alerts"
+	if ack != "" {
+		return nil, c.doJSON(ctx, http.MethodPost, path+"/"+url.PathEscape(ack)+"/ack", struct{}{}, nil)
+	}
+	if unacked {
+		path += "?unacked=true"
+	}
+	var result struct {
+		Alerts []model.ChannelOpsAlert `json:"alerts"`
+	}
+	err := c.doJSON(ctx, http.MethodGet, path, nil, &result)
+	return result.Alerts, err
+}

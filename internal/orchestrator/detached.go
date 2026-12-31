@@ -863,6 +863,7 @@ func (o *Orchestrator) checkpointDetachedLocked(thread model.Thread, turn *activ
 			splitState = s
 			if item.ChannelOrigin.FromChat() {
 				splitState.SteeredMessageIDs = turn.pendingMessageIDs(patch.Split, item.ChannelOrigin)
+				splitState.SenderRole = item.SenderRole
 				splitState.Origin, splitState.Cause = item.ChannelOrigin, item.Cause
 				splitState.NoReply, splitState.ChannelSent = false, false
 			}

@@ -4,6 +4,20 @@ This changelog follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) 
 
 ## [Unreleased]
 
+## [1.5.15] - 2026-12-31
+
+### Added
+
+- **Per-project and per-binding `ExecutionPolicy` with environment allowlist isolation**: add opt-in `exec_policy` configuration on projects and channel bindings (`env_mode: "allowlist"`, `env_allow`, `env_set`, and `unrestricted: false`) via idempotent SQLite Schema 56 migration (`exec_policy_json` columns, backward-compatible empty default). Policies merge monotonically (intersection of allowlists, sticky restriction) across project/binding scopes, spawned workers, task/pipeline ownership, disabled-binding in-flight/queued turns, compaction/heartbeat/fork turns, and `RunBranchCheck`/`PrepareWorktree` setup/check commands. Enforce across all workspace drivers (`agy`, `agy_acp`, `claude`, `codex`, `codex_fork`, `pi`), detached runners, and remote bridge capability checks (fail-closed on bridges lacking `exec_policy` support), blocking injection-equivalent environment keys and preventing `env_set` from overriding runtime path variables (#233).
+
+### Changed
+
+- **Longer live thinking excerpts scaled to body typography**: raise live thinking excerpt limits to 80 CJK / 160 Latin characters and stop truncating active streaming paragraphs at the first comma so wide viewports display complete thoughts while mobile viewports cleanly single-line ellipsize; scale live thinking/activity excerpt font size with the user's selected body text size (`calc(var(--fs-body) - 0.5px)` -> `13.5 / 14.5 / 15.5px`) in `--text-secondary`, enlarge the orbiting sparkle indicator to `22px` and tool icon to `16px`, and keep trailing `· elapsed >` metadata at `13px` in `--text-muted` (#234).
+
+### Notes
+
+- Includes idempotent SQLite Schema 55 -> 56 migration (`projects.exec_policy_json`, `channel_bindings.exec_policy_json`; opt-in empty default with zero behavior change for existing projects and bindings).
+
 ## [1.5.14] - 2026-12-31
 
 ### Fixed

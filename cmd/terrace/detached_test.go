@@ -21,6 +21,7 @@ import (
 	"time"
 
 	"github.com/lyu-xg/terrace/internal/db"
+	"github.com/lyu-xg/terrace/internal/identity"
 	"github.com/lyu-xg/terrace/internal/model"
 	"github.com/lyu-xg/terrace/internal/runner"
 	"golang.org/x/sys/unix"
@@ -1108,11 +1109,12 @@ func TestExecPolicyDetachedRestart(t *testing.T) {
 	f := newDetachedFixture(t, terraceTestBinary(t))
 	f.env = append(f.env, "FAKE_SECRET_TOKEN=topsecret", "ALLOWED_PROXY=http://127.0.0.1:9999")
 	script := strings.Replace(streamCLI, "printf '%s\\n' \"$$\"", `printf '%s\n' "${FAKE_SECRET_TOKEN-unset}" "$ALLOWED_PROXY" "$STATIC_ENV" > probe
+printf %s "$TERRACE_TURN_IDENTITY_TOKEN" > credential
 printf '%s\n' "$$"`, 1)
 	f.check(os.WriteFile(filepath.Join(f.root, "agy"), []byte(script), 0700))
 	var path string
 	f.withDB(func(d *db.Database) {
-		_, c, err := d.CreateProject(model.Project{Name: "Policy", WorkspacePath: f.workspace, CoordinatorDriver: "agy", ExecPolicy: &model.ExecutionPolicy{EnvMode: "allowlist", EnvAllowlist: []string{"ALLOWED_PROXY"}, EnvSet: map[string]string{"STATIC_ENV": "explicit"}, Unrestricted: new(false)}})
+		_, c, err := d.CreateProject(model.Project{Name: "Policy", WorkspacePath: f.workspace, CoordinatorDriver: "agy", ExecPolicy: &model.ExecutionPolicy{EnvMode: "allowlist", TurnIdentityAudience: "example", EnvAllowlist: []string{"ALLOWED_PROXY"}, EnvSet: map[string]string{"STATIC_ENV": "explicit"}, Unrestricted: new(false)}})
 		f.check(err)
 		path = "/api/threads/" + c.ID
 	})
@@ -1120,6 +1122,14 @@ printf '%s\n' "$$"`, 1)
 	f.api("POST", path+"/messages", map[string]string{"content": "Begin fixture turn"}, nil)
 	first := f.streamingAgy(path)
 	record := f.record()
+	token := f.readWorkspace("credential")
+	pub, err := identity.ReadPublic(filepath.Join(f.data, identity.KeyFile))
+	f.check(err)
+	claims, err := identity.Verify(pub, token, "example", time.Now())
+	f.check(err)
+	if claims.ActorKind != "service" || claims.TurnID != first.ID || strings.Contains(record.State, token) {
+		t.Fatal("invalid detached credential boundary")
+	}
 	if f.readWorkspace("probe") != "unset\nhttp://127.0.0.1:9999\nexplicit\n" {
 		t.Fatal("unexpected detached process environment")
 	}

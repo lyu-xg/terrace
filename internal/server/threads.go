@@ -458,7 +458,9 @@ func (s *Server) sendMessage(w http.ResponseWriter, r *http.Request) (any, error
 		return nil, err
 	}
 	user, _ := s.auth.identity(r)
+	actor, _ := s.approvalActor(r)
 	result, err := s.orch.SubmitUserMessageWithOptions(r.Context(), t.ID, orchestrator.UserMessageOptions{
+		SSOSubject:  actor.Subject,
 		Prompt:      content,
 		AuthorLabel: user,
 		Attachments: attachments,

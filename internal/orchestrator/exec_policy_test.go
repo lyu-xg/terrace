@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"github.com/lyu-xg/terrace/internal/bridge"
+	"github.com/lyu-xg/terrace/internal/identity"
 	"github.com/lyu-xg/terrace/internal/model"
 	"github.com/lyu-xg/terrace/internal/worktree"
 )
@@ -353,10 +354,15 @@ func TestRunnerPolicyChannelAndPipeline(t *testing.T) {
 		{Name: "codex", LoggedIn: true, Models: []string{"gpt-5"}},
 	}
 	project := f.w.ProjectID
+	f.turnIdentity = true
+	dir := t.TempDir()
+	signer, err := identity.Open(filepath.Join(dir, identity.KeyFile), filepath.Join(dir, identity.PubFile), time.Minute)
+	f.check(err)
+	f.o.turnSigner = signer
 	coord, err := f.d.UpdateThread(*f.w.ParentThreadID, model.ThreadPatch{Driver: new("claude"), Model: new("claude-sonnet-4")})
 	f.check(err)
 	b := bindTestChannel(t, f.o, coord, "queue")
-	policy := &model.ExecutionPolicy{RunnerBridge: f.id, SandboxMode: "bwrap"}
+	policy := &model.ExecutionPolicy{RunnerBridge: f.id, SandboxMode: "bwrap", TurnIdentityAudience: "pipeline"}
 	f.check(f.o.ConfigureChannel(project, b.ID, nil, nil, nil, false, policy))
 	c, _ := f.connect("bound", 0)
 	channelSend(t, f.o, coord, "channel")
@@ -365,6 +371,9 @@ func TestRunnerPolicyChannelAndPipeline(t *testing.T) {
 		t.Fatal("channel permissions missing")
 	}
 	f.accept(c, offer)
+	req := TaskRequest{Title: "Pipeline", Brief: "Write a file", Writer: ComparisonRuntime{Driver: "codex", Model: "gpt-5"}, Reviewer: ComparisonRuntime{Driver: "claude", Model: "claude-sonnet-4"}}
+	task, err := f.o.CreateProjectTask(f.ctx, project, coord.ID, req)
+	f.check(err)
 	f.send(c, wire{"type": "turn.finished", "turn_id": offer["turn_id"]})
 	waitIdle(t, f.o, coord.ID)
 	if _, _, err = f.o.ForkCoordinator(f.ctx, coord.ID, "peer", ""); err == nil {
@@ -378,9 +387,6 @@ func TestRunnerPolicyChannelAndPipeline(t *testing.T) {
 	m := &worktree.Manager{}
 	f.o.worktrees, f.o.branchWorktrees = m, m
 	f.o.dirs.WorktreesDir = t.TempDir()
-	req := TaskRequest{Title: "Pipeline", Brief: "Write a file", Writer: ComparisonRuntime{Driver: "codex", Model: "gpt-5"}, Reviewer: ComparisonRuntime{Driver: "claude", Model: "claude-sonnet-4"}}
-	task, err := f.o.CreateProjectTask(f.ctx, project, "", req)
-	f.check(err)
 	task, err = f.o.MutateProjectTask(f.ctx, project, task.ID, "start", task.Revision)
 	f.check(err)
 	for range 2 {
@@ -397,6 +403,12 @@ func TestRunnerPolicyChannelAndPipeline(t *testing.T) {
 	offer = f.read(c, "turn.offer")
 	if offer["thread_id"] != task.WorkerThreadID || offer["pin_runtime"] != true || offer["exec_policy"].(wire)["runner_bridge"] != f.id || f.local.Load() != 0 {
 		t.Fatal("stage escaped placement")
+	}
+	token, _ := offer["turn_identity_token"].(string)
+	claims, err := identity.Verify(signer.Public(), token, "pipeline", time.Now())
+	f.check(err)
+	if claims.ThreadID != task.WorkerThreadID || claims.Role != "worker" || claims.ActorKind != "user" || claims.SenderID != "owner" || claims.BindingID != b.ID || claims.ConversationKind != "group" || claims.ConversationID != coord.ID {
+		t.Fatal("lost pipeline principal")
 	}
 	f.accept(c, offer)
 	f.send(c, wire{"type": "turn.finished", "turn_id": offer["turn_id"]})

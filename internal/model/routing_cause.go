@@ -3,21 +3,25 @@ package model
 import (
 	"crypto/rand"
 	"slices"
+
+	"github.com/lyu-xg/terrace/internal/identity"
 )
 
 // RoutingCause is server-owned assignment metadata. An absent cause on a
 // historical continuation freezes further peer sends while local work settles.
 type RoutingCause struct {
-	RootID                string   `json:"root_cause_id"`
-	Ancestry              []string `json:"ancestry,omitempty"`
-	Depth                 int      `json:"depth"`
-	ExternalTrusted       bool     `json:"external_trusted,omitempty"`
-	ExternalReadOnly      bool     `json:"external_read_only,omitempty"`
-	ExternalLinkID        string   `json:"external_link_id,omitempty"`
-	ExternalExchangeID    string   `json:"external_exchange_id,omitempty"`
-	ExternalOrigin        string   `json:"external_origin,omitempty"`
-	InternalChannelMember bool     `json:"internal_channel_member,omitempty"`
-	ApprovalFloor         string   `json:"approval_floor,omitempty"`
+	// Principal belongs to this submission only. It does not grant routing authority.
+	Principal             *identity.Principal `json:"principal,omitempty"`
+	RootID                string              `json:"root_cause_id"`
+	Ancestry              []string            `json:"ancestry,omitempty"`
+	Depth                 int                 `json:"depth"`
+	ExternalTrusted       bool                `json:"external_trusted,omitempty"`
+	ExternalReadOnly      bool                `json:"external_read_only,omitempty"`
+	ExternalLinkID        string              `json:"external_link_id,omitempty"`
+	ExternalExchangeID    string              `json:"external_exchange_id,omitempty"`
+	ExternalOrigin        string              `json:"external_origin,omitempty"`
+	InternalChannelMember bool                `json:"internal_channel_member,omitempty"`
+	ApprovalFloor         string              `json:"approval_floor,omitempty"`
 }
 
 const (
@@ -26,6 +30,20 @@ const (
 )
 
 func NewRoutingCause() *RoutingCause { return &RoutingCause{RootID: "cause_" + rand.Text()} }
+
+// WithPrincipalFrom keeps routing restrictions on replies without assuming
+// the principal that originally opened the request is still the sender.
+func (c *RoutingCause) WithPrincipalFrom(input *RoutingCause) *RoutingCause {
+	if c == nil {
+		return nil
+	}
+	next := *c
+	next.Principal = nil
+	if input != nil {
+		next.Principal = input.Principal
+	}
+	return &next
+}
 
 func (c *RoutingCause) SameCause(other *RoutingCause) bool {
 	return c != nil && other != nil && c.RootID != "" && c.RootID == other.RootID &&

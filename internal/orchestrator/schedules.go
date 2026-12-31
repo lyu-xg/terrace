@@ -384,6 +384,9 @@ func (o *Orchestrator) invokeHeartbeat(t model.Thread, turn *activeTurn, stream 
 		ProjectID: t.ProjectID, ThreadID: t.ID, Role: "worker", Model: t.Model,
 		ReadOnly: true, PinRuntime: true, SystemContext: heartbeatInstruction, Prompt: turn.input.prompt,
 	}
+	if err := o.signTurn(&req, turn.live.ID, turn.input); err != nil {
+		return err
+	}
 	if !req.ValidHeartbeat() {
 		return model.ErrScheduleInvalid
 	}

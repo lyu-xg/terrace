@@ -134,7 +134,7 @@ func (d *Database) EnqueueQueuedTurn(turn model.QueuedTurn) (*model.QueuedTurn, 
 			if err != nil {
 				return nil, err
 			}
-			turn.Cause, turn.ChannelOrigin = r.Cause, r.ChannelOrigin.Inherit()
+			turn.Cause, turn.ChannelOrigin = r.Cause.WithPrincipalFrom(turn.Cause), r.ChannelOrigin.Inherit()
 			if _, err := tx.Exec("UPDATE threads SET status='idle', updated_at=? WHERE id=? AND status='waiting_user'",
 				turn.CreatedAt, turn.ThreadID); err != nil {
 				return nil, err
@@ -195,7 +195,10 @@ func (d *Database) UpdateQueuedTurn(threadID, queueID, content string) (*model.Q
 	d.mu.Lock()
 	defer d.mu.Unlock()
 	return transaction(d.conn, func(tx *sql.Tx) (*model.QueuedTurn, error) {
-		return readQueuedTurn(tx, "UPDATE queued_turns SET content=? WHERE thread_id=? AND id=? RETURNING "+queueColumns,
+		// The original sender did not submit the edited text.
+		return readQueuedTurn(tx, `UPDATE queued_turns SET content=?,
+ cause_json=CASE WHEN cause_json='' THEN '' ELSE json_remove(cause_json,'$.principal') END
+ WHERE thread_id=? AND id=? RETURNING `+queueColumns,
 			content, threadID, queueID)
 	})
 }

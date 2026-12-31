@@ -170,6 +170,13 @@ func runCLI(ctx context.Context, cmd *exec.Cmd, startGroup func() (int, func(), 
 	_ = stdoutWrite.Close()
 	_ = stderrWrite.Close()
 
+	// Keep an accidental echo out of diagnostics, event streams and spools.
+	var secret string
+	for _, pair := range cmd.Env {
+		if value, ok := strings.CutPrefix(pair, turnIdentityEnv); ok {
+			secret = value
+		}
+	}
 	diagnostics := make(chan string, 1)
 	go func() {
 		var tail stderrTail
@@ -217,7 +224,7 @@ func runCLI(ctx context.Context, cmd *exec.Cmd, startGroup func() (int, func(), 
 	}
 	var timer *time.Timer
 	expired := make(chan struct{})
-	readErr := readJSONLines(cliOutput{file: stdout}, func(event object) {
+	readErr := readJSONLines(cliOutput{file: stdout}, secret, func(event object) {
 		consume(event)
 		if terminal != nil && terminal.stream != nil && timer == nil && terminal.stream.terminal {
 			grace := terminal.grace
@@ -237,6 +244,9 @@ func runCLI(ctx context.Context, cmd *exec.Cmd, startGroup func() (int, func(), 
 		stopCLI()
 	}
 	capturedStderr := <-diagnostics
+	if secret != "" {
+		capturedStderr = strings.ReplaceAll(capturedStderr, secret, "[redacted]")
+	}
 	close(drained)
 	<-waited
 	<-cleaned
@@ -260,7 +270,7 @@ func runCLI(ctx context.Context, cmd *exec.Cmd, startGroup func() (int, func(), 
 	return result, nil
 }
 
-func readJSONLines(stdout io.Reader, consume func(object)) error {
+func readJSONLines(stdout io.Reader, secret string, consume func(object)) error {
 	reader := bufio.NewReader(stdout)
 	var line bytes.Buffer
 	for {
@@ -279,6 +289,9 @@ func readJSONLines(stdout io.Reader, consume func(object)) error {
 		if line.Len() > 0 {
 			line.Write(chunk)
 			frame = line.Bytes()
+		}
+		if secret != "" && bytes.Contains(frame, []byte(secret)) {
+			frame = bytes.ReplaceAll(frame, []byte(secret), []byte("[redacted]"))
 		}
 		var event object
 		if json.Unmarshal(frame, &event) == nil && event != nil {

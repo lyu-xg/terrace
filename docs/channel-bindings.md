@@ -297,6 +297,46 @@ terrace channel configure --server /run/terrace-operator/manage.sock \
 - Changes apply to new launches. Stop running turns first if immediate isolation is required. On a remote runner, names refer to that runner's environment. Turns requiring filtering or static settings stay queued until a bridge advertises `exec_policy` support.
 - Filtering limits the environment passed to workspace drivers, worktree setup and branch checks. It does not isolate files, login profiles, network access or other processes running as the same operating-system user. Keep credentials out of shared homes and startup files. Standalone chat retains its separate environment rules.
 
+### Verify the identity of a workspace turn
+
+Set `"turn_identity_audience": "example/api"` in the project or binding `exec_policy` to request a signed JWT for each launch. Use a distinct audience per relying service. The value accepts 1–128 ASCII letters, digits or characters from `._:/-`. Omit it or use an empty string to leave this level unset. A single configured audience applies across levels. Different nonempty audiences block launch. The same direct SSO owner and root operator controls apply. MCP cannot change the policy.
+
+`terrace serve` creates a private Ed25519 key once and publishes its public key at startup. Configure the following flags or their environment equivalents.
+
+| Flag | Environment | Default |
+| --- | --- | --- |
+| `--turn-identity-key-file` | `TERRACE_TURN_IDENTITY_KEY_FILE` | `<data-dir>/turn_identity_ed25519.key` (PKCS#8 PEM, 0600) |
+| `--turn-identity-pub-file` | `TERRACE_TURN_IDENTITY_PUB_FILE` | `<data-dir>/turn_identity_ed25519.pub` (PKIX PEM, 0644) |
+| `--turn-identity-ttl` | `TERRACE_TURN_IDENTITY_TTL` | `15m`, range `1m` through `2h` |
+
+Keep the private key outside runner mounts and accessible only to the server account. Invalid keys, group or other access to the private key, and invalid lifetimes stop startup. To share the verification key with another account, choose a public path in a traversable directory writable only by the server. An operator can also export it offline without modifying files.
+
+```sh
+terrace identity public-key --data-dir /var/lib/terrace --format pem
+terrace identity public-key --key-file /var/lib/terrace/turn_identity_ed25519.key --format jwks
+```
+
+The JWT header contains `alg=EdDSA`, `typ=JWT` and `kid`. The key ID is the unpadded base64url encoding of the first 16 bytes of SHA-256 over the raw Ed25519 public key. The JWKS contains one `OKP` key with `crv=Ed25519`, `x`, `kid`, `alg=EdDSA` and `use=sig`. Pin the trusted public key, check the signature and exact issuer and audience, and require `nbf <= now < exp`. The Go helper `identity.Verify(pub, token, expectedAud, now)` performs these checks. Synchronize clocks across hosts.
+
+| Claims | Meaning |
+| --- | --- |
+| `iss`, `aud` | `terrace` and the configured audience string |
+| `iat`, `nbf`, `exp` | Unix seconds. `nbf = iat` and `exp = iat + TTL` in whole seconds |
+| `jti` | 16 fresh random bytes encoded as 32 lowercase hexadecimal characters |
+| `project_id`, `thread_id`, `turn_id`, `role` | Launch identifiers and `coordinator` or `worker` |
+| `binding_id` | Channel binding when available |
+| `conversation_id`, `conversation_kind` | Channel conversation and `direct` or `group` when available |
+| `actor_kind` | `user` for a verified human sender, otherwise `service` |
+| `sender_id`, `stable_id`, `stable_id_type`, `sender_role` | Available channel sender fields. A direct authenticated Web submission uses the SSO subject as `sender_id`. Service turns omit all four fields. |
+
+Worker assignments and pipeline tasks retain the initiating sender and conversation through queueing and restart. Group members keep their original roles. Worker reports, unattended continuations, scheduled turns, heartbeats and incoming federation turns run as services. A binding owner list alone never supplies a human identity.
+
+When a Web SSO user steers an active channel turn or answers a pending channel request, Terrace issues the next token with `actor_kind: "service"` to avoid attributing the input to either user or granting their privileges.
+
+The workspace CLI receives `TERRACE_TURN_IDENTITY_TOKEN` through its environment even with an empty allowlist. Terrace strips inherited values and reserves the name. Remote dispatch requires a trusted runner advertising both `exec_policy` and `turn_identity`. The private offer and supervisor input carry the credential. Each new launch, including a steer or resumed session, gets a fresh token. Reattaching to a still-running process preserves its environment. Jobs that outlive the TTL need a new turn to obtain a fresh token.
+
+Treat the token as a bearer credential. The CLI and its children can read it. Keep it out of commands, prompts, logs, transcripts and tool arguments. Run untrusted work in an isolated account and sandbox. Verifiers must apply their own authorization rules and can use `jti` to detect reuse. Distribute the new public key to verifiers when rotating the signing key.
+
 ### Route workspace turns to a low-privilege runner
 
 Set the project policy to cover all its Coordinators and workers, or set a binding policy for its channel threads and their workers. Both use the existing owner-only settings and JSON storage. For example, after pairing a runner named `isolated`, start it under a dedicated unprivileged Linux account.

@@ -623,6 +623,7 @@ type CommandSandbox struct {
 
 // TurnRequest holds everything an AgentDriver needs to run one turn.
 type TurnRequest struct {
+	TurnIdentityToken string `json:"-"`
 	// Only the trusted runner sets these on the private supervisor launch.
 	BridgeRunner     bool             `json:",omitempty"`
 	Sandbox          *CommandSandbox  `json:",omitempty"`

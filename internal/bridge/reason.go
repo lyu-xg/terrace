@@ -8,6 +8,10 @@ import (
 
 const maxReasonBytes = 512
 
+// This header prefix is common to every Terrace turn identity. Also
+// cover an echoed offer after the issuing server has reattached.
+var turnJWT = regexp.MustCompile(`eyJhbGciOiJFZERTQSIsInR5cCI6IkpXVCIsImtpZCI6I[A-Za-z0-9_.-]*`)
+
 var credential = regexp.MustCompile(`(?i)(bearer\s+|(?:token|password|api[_-]?key)\s*[:=]\s*)\S+`)
 
 // Sanitize at both ends. A peer may send an entire frame as its diagnostic.
@@ -18,6 +22,7 @@ func turnReason(raw string, secrets ...string) string {
 			raw = strings.ReplaceAll(raw, secret, "[redacted]")
 		}
 	}
+	raw = turnJWT.ReplaceAllString(raw, "[redacted]")
 	raw = credential.ReplaceAllString(raw, "$1[redacted]")
 	var line strings.Builder
 	space := false

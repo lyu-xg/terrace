@@ -1586,3 +1586,30 @@ func TestAgyUsageSnapshotIdentity(t *testing.T) {
 		}
 	}
 }
+
+func TestTurnIdentityEnvironment(t *testing.T) {
+	t.Setenv("TERRACE_TURN_IDENTITY_TOKEN", "stale")
+	for _, p := range []*model.ExecutionPolicy{nil, {EnvMode: "allowlist"}, {EnvSet: map[string]string{"X": "1"}}} {
+		if slices.ContainsFunc(driverExecEnv(model.TurnRequest{ExecPolicy: p}), func(s string) bool { return strings.HasPrefix(s, turnIdentityEnv) }) {
+			t.Fatal("inherited stale token")
+		}
+	}
+	req := model.TurnRequest{ExecPolicy: &model.ExecutionPolicy{TurnIdentityAudience: "example", EnvMode: "allowlist"}}
+	if applyExecutionPolicy(&req) == nil {
+		t.Fatal("missing token")
+	}
+	req.TurnIdentityToken = "fixture.secret"
+	if err := applyExecutionPolicy(&req); err != nil {
+		t.Fatal(err)
+	}
+	cmd := exec.Command("/bin/sh", "-c", `printf '{"text":"%s"}\n' "$TERRACE_TURN_IDENTITY_TOKEN"; printf '%s' "$TERRACE_TURN_IDENTITY_TOKEN" >&2`)
+	cmd.Env = driverExecEnv(req)
+	if !slices.Contains(cmd.Env, turnIdentityEnv+req.TurnIdentityToken) {
+		t.Fatal("missing credential")
+	}
+	var got any
+	result, err := runCLI(t.Context(), cmd, nil, nil, nil, nil, func(e object) { got = e["text"] })
+	if err != nil || got != "[redacted]" || result.stderr != "[redacted]" {
+		t.Fatal("credential echo not redacted", err)
+	}
+}

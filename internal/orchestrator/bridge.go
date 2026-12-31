@@ -99,6 +99,9 @@ func (o *Orchestrator) policyRunner(project, assigned string, p *model.Execution
 	if assigned != "" && assigned != b.ID {
 		return nil, errors.New("runner_bridge conflicts with assigned bridge")
 	}
+	if err := checkBridgeIdentity(b, p); err != nil {
+		return nil, err
+	}
 	if !b.Capabilities.SupportsExecPolicy {
 		return nil, errors.New("runner_bridge lacks exec_policy capability")
 	}
@@ -106,6 +109,13 @@ func (o *Orchestrator) policyRunner(project, assigned string, p *model.Execution
 		return nil, errors.New("runner_bridge lacks bwrap_sandbox capability")
 	}
 	return b, nil
+}
+
+func checkBridgeIdentity(b *model.AgentBridge, p *model.ExecutionPolicy) error {
+	if p.NeedsTurnIdentity() && (b == nil || !b.Capabilities.SupportsTurnIdentity || !b.Capabilities.SupportsExecPolicy) {
+		return errors.New("bridge lacks turn_identity or exec_policy capability")
+	}
+	return nil
 }
 
 func (o *Orchestrator) executionBridge(t model.Thread, p *model.ExecutionPolicy) (*model.AgentBridge, error) {
@@ -116,7 +126,11 @@ func (o *Orchestrator) executionBridge(t model.Thread, p *model.ExecutionPolicy)
 		if t.Role != "worker" || o.bridgeDB == nil {
 			return nil, errServerOwnedTurn
 		}
-		return o.bridgeDB.GetBridge(t.BridgeID)
+		b, err := o.bridgeDB.GetBridge(t.BridgeID)
+		if err != nil {
+			return nil, err
+		}
+		return b, checkBridgeIdentity(b, p)
 	}
 	b, err := o.policyRunner(t.ProjectID, t.BridgeID, p)
 	if err != nil {
@@ -178,6 +192,9 @@ func (o *Orchestrator) AssignBridge(thread, id string) (*model.BridgeWorker, err
 		}
 		p, err := o.threadExecutionPolicy(*t)
 		if err != nil {
+			return nil, err
+		}
+		if err := checkBridgeIdentity(b, p); err != nil {
 			return nil, err
 		}
 		if p.RequiresBridge() {
@@ -563,6 +580,14 @@ func (o *Orchestrator) prepareBridge(bt *bridgeTurn) {
 	}
 	if policy != nil && b.Capabilities.SupportsExecPolicy {
 		frame["exec_policy"] = policy
+	}
+	req.ExecPolicy = policy
+	if err := o.signTurn(&req, bt.id, in); err != nil {
+		o.endBridgeLocked(bt, err)
+		return
+	}
+	if req.TurnIdentityToken != "" {
+		frame["turn_identity_token"] = req.TurnIdentityToken
 	}
 	if !bt.session.Send(frame) {
 		o.endBridgeLocked(bt, errors.New("connection closed"))

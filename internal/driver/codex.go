@@ -262,12 +262,11 @@ func (d codexDriver) command(req model.TurnRequest, bridge mcpServer, extra ...s
 	for key, value := range bridge.Env {
 		extra = append(extra, key+"="+value)
 	}
-	if req.Sandbox != nil || req.ExecPolicy.ConfiguresEnv() {
-		cmd.Env = driverExecEnv(req, extra...)
-	} else {
+	if cmd.Dir != "" && req.Sandbox == nil && !req.ExecPolicy.ConfiguresEnv() {
 		// Keep os/exec's directory-specific PWD in legacy mode.
-		cmd.Env = req.ExecPolicy.Environment(cmd.Environ(), extra...)
+		extra = append(extra, "PWD="+cmd.Dir)
 	}
+	cmd.Env = driverExecEnv(req, extra...)
 	return cmd
 }
 

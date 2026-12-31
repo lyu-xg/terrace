@@ -193,3 +193,21 @@ func TestDisabledBindingIsolationWithoutInbound(t *testing.T) {
 	check(t, err)
 	equal(t, deleted, true)
 }
+
+func TestTurnIdentityPolicyStorage(t *testing.T) {
+	d, b, _ := channelFixture(t)
+	var version int
+	check(t, d.conn.QueryRow("SELECT max(version) FROM schema_migrations").Scan(&version))
+	equal(t, version, 57)
+	a := &model.ExecutionPolicy{TurnIdentityAudience: "project"}
+	_, err := d.UpdateProject(b.ProjectID, model.ProjectPatch{ExecPolicy: a})
+	check(t, err)
+	check(t, d.ConfigureChannelBinding(b.ProjectID, b.ID, nil, nil, nil, false, &model.ExecutionPolicy{TurnIdentityAudience: "channel"}))
+	p, err := d.GetProject(b.ProjectID)
+	check(t, err)
+	q, err := d.ChannelExecutionPolicy(b.ProjectID, b.ThreadID, b.ID)
+	check(t, err)
+	if p.ExecPolicy.TurnIdentityAudience != "project" || q.TurnIdentityAudience != "channel" || model.MergeExecutionPolicy(p.ExecPolicy, q).Validate() == nil {
+		t.Fatal("lost audience conflict")
+	}
+}

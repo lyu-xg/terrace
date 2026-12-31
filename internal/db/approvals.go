@@ -497,7 +497,7 @@ func (d *Database) DecideApproval(threadID, approvalID, decision string, always 
 			ID: newID("queue"), ProjectID: a.ProjectID, ThreadID: threadID, SenderRole: "user",
 			AuthorLabel: actor.Name, Content: "Approval " + a.Decision + ".", Mode: "queue",
 			NotifyCoordinatorOnDone: thread.Role == "worker", CreatedAt: a.DecidedAt, HiddenContext: hidden, RequestID: a.ID,
-			Cause: thread.PendingRequest.Cause, ChannelOrigin: thread.PendingRequest.ChannelOrigin.Inherit(),
+			Cause: thread.PendingRequest.Cause.WithPrincipalFrom(nil), ChannelOrigin: thread.PendingRequest.ChannelOrigin.Inherit(),
 		}, "[]"); err != nil {
 			return approvalResult{}, err
 		}

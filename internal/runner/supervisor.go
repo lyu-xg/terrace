@@ -37,6 +37,7 @@ func Supervise(ctx context.Context, path, version string, getDriver func(string)
 	t := Turn{path}
 	var req launch
 	decodeErr := json.NewDecoder(os.Stdin).Decode(&req)
+	req.Request.TurnIdentityToken = req.TurnIdentityToken
 	_ = os.Stdin.Close()
 	spool, err := os.OpenFile(t.SpoolPath(), os.O_WRONLY|os.O_APPEND, 0600)
 	if err != nil {
@@ -67,13 +68,20 @@ func Supervise(ctx context.Context, path, version string, getDriver func(string)
 	}
 	exit := &Exit{FinishedAt: time.Now().UTC().Format("2006-01-02T15:04:05.000000Z")}
 	if runErr != nil {
-		exit.Error = runErr.Error()
-		if req.Request.MCPToken != "" {
-			exit.Error = strings.ReplaceAll(exit.Error, req.Request.MCPToken, "[redacted]")
-		}
+		exit.Error = req.redactError(runErr)
 	}
 	writer.append(Record{Exit: exit})
 	return errors.Join(writer.err, spool.Sync())
+}
+
+func (req *launch) redactError(err error) string {
+	msg := err.Error()
+	for _, token := range []string{req.Request.TurnIdentityToken, req.Request.MCPToken} {
+		if token != "" {
+			msg = strings.ReplaceAll(msg, token, "[redacted]")
+		}
+	}
+	return msg
 }
 
 func (t Turn) runAgent(ctx context.Context, cancel context.CancelCauseFunc, req launch, agent model.AgentDriver, writer *spoolWriter) error {
@@ -154,10 +162,7 @@ func (t Turn) watchControls(ctx context.Context, cancel context.CancelCauseFunc,
 				delivered, err := agent.SteerActiveTurn(ctx, req.Request.ThreadID, string(prompt))
 				var errMsg string
 				if err != nil {
-					errMsg = err.Error()
-					if req.Request.MCPToken != "" {
-						errMsg = strings.ReplaceAll(errMsg, req.Request.MCPToken, "[redacted]")
-					}
+					errMsg = req.redactError(err)
 					slog.Warn("detached turn steer failed", "thread_id", req.Request.ThreadID, "queue_id", id, "error", errMsg)
 				}
 				writer.append(Record{Steer: &SteerResult{ID: id, Delivered: delivered, Indeterminate: errors.Is(err, model.ErrSteerDeliveryUnknown), Error: errMsg}})

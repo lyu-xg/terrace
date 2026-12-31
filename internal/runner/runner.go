@@ -83,10 +83,11 @@ func (t Turn) ControlPath() string { return t.path }
 func (m *Manager) Version() string { return m.version }
 
 type launch struct {
-	Guard      model.GuardState
-	Driver     string
-	Request    model.TurnRequest
-	MaxOffline time.Duration
+	TurnIdentityToken string `json:",omitempty"`
+	Guard             model.GuardState
+	Driver            string
+	Request           model.TurnRequest
+	MaxOffline        time.Duration
 }
 
 // Start transfers the locked lease file descriptor to the child. Checking the
@@ -128,7 +129,7 @@ func (m *Manager) StartGuarded(t Turn, driver string, req model.TurnRequest, gua
 	if err := os.Remove(input.Name()); err != nil {
 		return 0, err
 	}
-	if err := json.NewEncoder(input).Encode(launch{Driver: driver, Request: req, MaxOffline: m.maxOffline, Guard: guard}); err != nil {
+	if err := json.NewEncoder(input).Encode(launch{TurnIdentityToken: req.TurnIdentityToken, Driver: driver, Request: req, MaxOffline: m.maxOffline, Guard: guard}); err != nil {
 		return 0, err
 	}
 	if _, err := input.Seek(0, io.SeekStart); err != nil {

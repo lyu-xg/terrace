@@ -13,6 +13,7 @@ import (
 
 	"github.com/lyu-xg/terrace/internal/bridge"
 	"github.com/lyu-xg/terrace/internal/config"
+	"github.com/lyu-xg/terrace/internal/identity"
 	"github.com/lyu-xg/terrace/internal/mcp"
 	"github.com/lyu-xg/terrace/internal/model"
 	"github.com/lyu-xg/terrace/internal/notes"
@@ -47,6 +48,7 @@ type ProjectActivity struct {
 }
 
 type Options struct {
+	TurnSigner            *identity.Signer
 	Standalone            bool // one-shot exec owns only the exchanges it initiates
 	Store                 model.Store
 	Worktrees             model.WorktreeOps
@@ -89,6 +91,7 @@ var (
 )
 
 type Orchestrator struct {
+	turnSigner    *identity.Signer
 	chatBus       *EventBus
 	chats         map[string]*chatTurn
 	promoting     map[string]bool
@@ -257,6 +260,7 @@ func New(options Options) *Orchestrator {
 	o := &Orchestrator{
 		chatBus: &EventBus{chat: true}, chats: make(map[string]*chatTurn), promoting: make(map[string]bool),
 		shutdownCtx: shutdownCtx, cancelShutdown: cancelShutdown, shutdown: shutdownCtx.Done(),
+		turnSigner: options.TurnSigner,
 		standalone: options.Standalone,
 		store:      options.Store, worktrees: options.Worktrees, bus: options.Bus,
 		isDriverDisabled:      options.IsDriverDisabled,
@@ -582,11 +586,11 @@ func (o *Orchestrator) startLocked(thread *model.Thread, state *threadState, inp
 	}
 	if request := thread.PendingRequest; request != nil {
 		if input.requestID == request.ID {
-			input.origin, input.cause = request.ChannelOrigin.Inherit(), request.Cause
+			input.origin, input.cause = request.ChannelOrigin.Inherit(), request.Cause.WithPrincipalFrom(input.cause)
 			input.requestQuestion = request.Question
 			input.approvalReply = request.Approval != nil
 		} else if request.Status == "pending" && request.Owner != "user" && input.senderRole == "coordinator" && input.dependencyID == request.ID {
-			input.cause, input.origin = request.Cause, request.ChannelOrigin.Inherit()
+			input.cause, input.origin = request.Cause.WithPrincipalFrom(input.cause), request.ChannelOrigin.Inherit()
 		}
 	}
 	policy, err := o.executionPolicy(*thread, input.origin)

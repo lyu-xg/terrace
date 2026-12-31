@@ -145,6 +145,9 @@ func TestBridgeCanceledTurnDeadline(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			f, record := parkBridgeTurn(t, tc.stopped)
+			// Drain the disconnect hook before the synctest bubble borrows
+			// the same database connection pool.
+			f.o.bridges.Close()
 			manager, err := runner.New(t.TempDir(), "", "test", bridge.Lease)
 			f.check(err)
 			// Start a fresh tracker on the fake clock with an accepted turn

@@ -3,8 +3,11 @@ package orchestrator
 import (
 	"bytes"
 	"context"
+	"crypto/ed25519"
+	"crypto/x509"
 	"encoding/base64"
 	"encoding/json"
+	"encoding/pem"
 	"errors"
 	"os"
 	"os/exec"
@@ -17,6 +20,7 @@ import (
 
 	"github.com/lyu-xg/terrace/internal/bridge"
 	"github.com/lyu-xg/terrace/internal/db"
+	"github.com/lyu-xg/terrace/internal/identity"
 	"github.com/lyu-xg/terrace/internal/mcp"
 	"github.com/lyu-xg/terrace/internal/model"
 	"github.com/lyu-xg/terrace/internal/worktree"
@@ -80,7 +84,9 @@ func runBridgeE2E(t *testing.T, sandbox bool) {
 	f.d = d
 	p, coord, err := d.CreateProject(model.Project{Name: "Example", WorkspacePath: repo, WorkerDriver: "claude", CoordinatorDriver: "claude"})
 	f.check(err)
-	f.o = New(Options{Store: d, Worktrees: &worktree.Manager{TempDir: dir}, DataDirs: DataDirs{WorktreesDir: filepath.Join(dir, "worktrees")}, IsDriverAvailable: func(string) bool { return false }})
+	signer, err := identity.Open(filepath.Join(dir, identity.KeyFile), filepath.Join(dir, identity.PubFile), 15*time.Minute)
+	f.check(err)
+	f.o = New(Options{TurnSigner: signer, Store: d, Worktrees: &worktree.Manager{TempDir: dir}, DataDirs: DataDirs{WorktreesDir: filepath.Join(dir, "worktrees")}, IsDriverAvailable: func(string) bool { return false }})
 	h := &interruptedBridge{Orchestrator: f.o, ready: make(chan struct{})}
 	srv, err := bridge.New(d, h, dir, "127.0.0.1:0", "")
 	f.check(err)
@@ -130,6 +136,10 @@ if os.environ['HOME']=='/run/terrace-turn/home':
     assert cfg['env']['TERRACE_THREAD_ROLE']=='coordinator'
     assert os.getcwd()=='/workspace' and 'BRIDGE_PRIVATE' not in os.environ
     assert os.environ['TURN_TEST']=='ok'
+    token=os.environ['TERRACE_TURN_IDENTITY_TOKEN']
+    assert token and all(token not in arg for arg in sys.argv) and token not in json.dumps(cfg)
+    with open(os.path.expanduser('~/.claude/credential'), 'w') as probe:
+        probe.write(token)
     req['params']=dict(name='project_memory_list',arguments={})
 out = subprocess.check_output([cfg['command'], *cfg['args']], input=json.dumps(req)+'\n', text=True, env={**os.environ, **cfg['env']})
 assert not json.loads(out)['result'].get('isError'), out
@@ -178,13 +188,13 @@ print(json.dumps(dict(type='result',session_id='fixture-session',result='Remote 
 	if sandbox {
 		b, err := d.GetBridge(id.ID)
 		f.check(err)
-		if !b.Capabilities.SupportsCoordinator || !b.Capabilities.SupportsBwrapSandbox || !b.Capabilities.CanResume("claude") {
+		if !b.Capabilities.SupportsTurnIdentity || !b.Capabilities.SupportsCoordinator || !b.Capabilities.SupportsBwrapSandbox || !b.Capabilities.CanResume("claude") {
 			t.Fatal("missing sandbox capabilities")
 		}
-		policy := &model.ExecutionPolicy{RunnerBridge: "Studio", SandboxMode: "bwrap", EnvSet: map[string]string{"TURN_TEST": "ok"}}
+		policy := &model.ExecutionPolicy{RunnerBridge: "Studio", SandboxMode: "bwrap", TurnIdentityAudience: "example", EnvMode: "allowlist", EnvSet: map[string]string{"TURN_TEST": "ok"}}
 		_, err = d.UpdateProject(p.ID, model.ProjectPatch{ExecPolicy: policy})
 		f.check(err)
-		_, err = f.o.SubmitUserMessageWithOptions(ctx, coord.ID, UserMessageOptions{Prompt: "Read project memory"})
+		_, err = f.o.SubmitUserMessageWithOptions(ctx, coord.ID, UserMessageOptions{Prompt: "Read project memory", SSOSubject: "subject"})
 		f.check(err)
 		f.o.mu.Lock()
 		done := f.o.threads[coord.ID].active.done
@@ -199,12 +209,37 @@ print(json.dumps(dict(type='result',session_id='fixture-session',result='Remote 
 		if !h.replayed.Load() || h.callSeq.Load() < 1 || len(msgs) != 2 || !strings.Contains(msgs[1].Content, "Remote success") {
 			t.Fatalf("coordinator failed: %+v", msgs)
 		}
+		data, err := os.ReadFile(filepath.Join(dir, identity.PubFile))
+		f.check(err)
+		block, _ := pem.Decode(data)
+		if block == nil {
+			t.Fatal("missing public key")
+		}
+		key, err := x509.ParsePKIXPublicKey(block.Bytes)
+		f.check(err)
+		checkIdentity := func(turnID, subject, kind string) identity.Claims {
+			t.Helper()
+			token, err := os.ReadFile(filepath.Join(root, "cli-home", ".claude", "credential"))
+			f.check(err)
+			c, err := identity.Verify(key.(ed25519.PublicKey), string(token), "example", time.Now())
+			f.check(err)
+			if c.ProjectID != p.ID || c.ThreadID != coord.ID || c.TurnID != turnID || c.ActorKind != kind || c.Principal != (identity.Principal{SenderID: subject}) || c.Role != "coordinator" || c.ExpiresAt-c.IssuedAt != 900 {
+				t.Fatal("incorrect sandbox claims")
+			}
+			return c
+		}
+		first := checkIdentity(msgs[1].ID, "subject", "user")
 		if data, err := os.ReadFile(filepath.Join(workspace, "result")); err != nil || string(data) != "local" {
 			t.Fatal("missing sandbox workspace result")
 		}
 		_, err = f.o.SubmitUserMessageWithOptions(ctx, coord.ID, UserMessageOptions{Prompt: "Continue"})
 		f.check(err)
 		waitIdle(t, f.o, coord.ID)
+		msgs, err = d.ListMessages(coord.ID, 10)
+		f.check(err)
+		if len(msgs) != 4 || checkIdentity(msgs[3].ID, "", "service").JTI == first.JTI {
+			t.Fatal("stale identity on resume")
+		}
 		if data, err := os.ReadFile(filepath.Join(workspace, "resumed")); err != nil || string(data) != "yes" {
 			t.Fatal("second turn did not resume the mounted CLI session")
 		}

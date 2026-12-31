@@ -1068,6 +1068,7 @@ class GoChromeTest(unittest.IsolatedAsyncioTestCase):
         web_socket = self.root / "web.sock" if (self._testMethodName.startswith("test_channel_plan_") or self._testMethodName == "test_channel_outbound") else None
         serve_args = []
         if self._testMethodName in {"test_channel_outbound", "test_channel_source_marker", "test_channel_discovery_binding", "test_channel_owner_stale_approval",
+                                    "test_channel_view_empty_history_and_updates",
                                     "test_cross_project_ask_to_channel_bound_peer", "test_front_desk_forwards_ask_to_bound_peer",
                                     "test_channel_plan_desktop", "test_channel_plan_mobile",
                                     "test_channel_single_disable", "test_channel_plan_reset_scope"}:

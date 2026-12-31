@@ -83,7 +83,7 @@ import { preview } from "./boot.js";
         const box = pane.el("messages-container");
         const list = pane.el("message-list");
         const wrap = list?.querySelector(`[data-msg-id="${CSS.escape(m.id)}"]`);
-        if (!wrap || wrap.querySelector(":scope > .event-fold")) return;
+        if (!wrap || pane.externalView || wrap.querySelector(":scope > .event-fold")) return;
         const nextLookup = getThreadLookup();
         const position = captureConversationPosition(pane, box);
         const fold = wrap.querySelector(":scope > .activity-fold");

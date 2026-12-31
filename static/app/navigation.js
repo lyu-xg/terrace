@@ -37,7 +37,7 @@ import { renderComposerReplyBar } from "./message-blocks.js";
 import { closeSelectionToolbar } from "./message-selection.js";
 import { hydrateCoordinatorDispatchRows } from "./dispatch.js";
 import {
-  isHiddenTimelineMessage, activeConversationMessages, firstUnreadMessage, advanceSuppressedReadDivider,
+  forgetChannelView, isHiddenTimelineMessage, activeConversationMessages, firstUnreadMessage, advanceSuppressedReadDivider,
   markVisibleThreadRead, prefersReducedMotion, clearMessageJump, scheduleMessageJumpSettle,
   searchMessageScrollTop, alignSearchMessage, leaveReadVisit, landAtReadDivider, messageBottomGap,
   updateScrollBottomButton, syncMessageBottom, getThreadHistoryState, syncHistoryLoader,
@@ -846,7 +846,7 @@ import { setNotesFront } from "./notes-pane.js";
       } else {
         syncHistoryLoader(pane);
         refreshWorkerPlan(pane, thread);
-        if (thread?.role === "coordinator") {
+        if (!pane.externalView && thread?.role === "coordinator") {
           hydrateCoordinatorDispatchRows(pane, threadId, messages, getThreadLookup());
         }
       }
@@ -922,6 +922,7 @@ import { setNotesFront } from "./notes-pane.js";
     if (shared.compactModalState?.threadId === threadId) closeModal("modal-compact-session");
     if (shared.resetModalState?.threadId === threadId) closeModal("modal-reset-session");
     clearProjectWorkerPreference(state.activeProjectId, threadId);
+    forgetChannelView(threadId);
     collapsedWorkerPlans.delete(threadId);
     branchReviews.delete(threadId);
     appliedReviews.delete(threadId);

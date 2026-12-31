@@ -281,6 +281,10 @@
           </div>
         </div>
         <div class="chat-header-right">
+          <div id="channel-view" class="channel-view hidden" role="group" data-i18n-aria="channelView.label" aria-label="Conversation view">
+            <button type="button" aria-pressed="true" data-i18n="channelView.all" data-i18n-title="channelView.allTitle">All</button>
+            <button type="button" aria-pressed="false" data-i18n="channelView.external" data-i18n-title="channelView.externalTitle">External</button>
+          </div>
           <button id="btn-resolve-thread" type="button" class="btn btn-ghost btn-xs hidden" data-i18n-title="header.resolveTitle" title="Resolve or reopen this thread">Resolve</button>
           <div class="chat-header-tools">
             <button id="btn-open-file" class="icon-btn chat-open-file-toggle" type="button" aria-haspopup="dialog" aria-controls="modal-open-file" aria-keyshortcuts="Control+P Meta+P" data-i18n-title="header.openFileTitle" data-i18n-aria="header.openFileTitle" title="Open file (Ctrl/⌘P)" aria-label="Open file (Ctrl/⌘P)" disabled>

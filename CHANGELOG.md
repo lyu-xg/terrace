@@ -4,6 +4,16 @@ This changelog follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) 
 
 ## [Unreleased]
 
+## [1.5.17] - 2026-12-31
+
+### Added
+
+- **Touch swipe sidebar expand/collapse on tablet layouts**: extend touch swipe sidebar gestures beyond the `<= 760px` phone drawer to cover iPad/tablet portrait (`761-1023px`) and landscape (`>= 1024px`) collapsible sidebars via `setSidebarCollapsed` — swiping right in Coordinator/Chat expands a collapsed sidebar, swiping left on `#sidebar` or Coordinator/Chat prioritizes collapsing an expanded sidebar (restoring block-swipe quick reply once collapsed), while preserving phone drawer gestures, `< 1024px` back swipes, `.pane-splitter` drags, and horizontal scrolling (#240).
+
+### Notes
+
+- Zero database migration (SQLite Schema 57 unchanged from `v1.5.16`).
+
 ## [1.5.16] - 2026-12-31
 
 ### Added

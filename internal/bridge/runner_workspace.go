@@ -107,10 +107,10 @@ func (s *connection) checkout(parent context.Context, t *localTurn) (model.TurnR
 	root, dir = canonical, real
 	t.root, t.dir = root, dir
 	replacements := []string{"{{workspace}}", root, "{{workdir}}", dir}
-	req = model.TurnRequest{ProjectID: f.Project, ThreadID: f.Thread, Role: "worker", Workdir: dir, Model: f.Model, Effort: f.Effort, Prompt: f.Prompt, TurnContext: f.Context,
+	req = model.TurnRequest{ExecPolicy: f.ExecPolicy, ProjectID: f.Project, ThreadID: f.Thread, Role: "worker", Workdir: dir, Model: f.Model, Effort: f.Effort, Prompt: f.Prompt, TurnContext: f.Context,
 		SystemContext: f.System, RemoteSessionID: f.Session, MCPToken: f.MCP,
 		ReadOnly: f.AccessMode == model.AccessReadOnly, ExternalReadOnly: f.ExternalReadOnly,
-		UnrestrictedMode: f.Unrestricted && f.AccessMode != model.AccessReadOnly, CtxDir: filepath.Join(s.Dir, "contexts", f.Thread)}
+		UnrestrictedMode: f.Unrestricted && !f.ExecPolicy.RestrictsExecution() && !f.ExternalReadOnly && f.AccessMode != model.AccessReadOnly, CtxDir: filepath.Join(s.Dir, "contexts", f.Thread)}
 	for _, a := range f.Attachments {
 		file, err := s.download(ctx, f.TurnID, a)
 		if err != nil {

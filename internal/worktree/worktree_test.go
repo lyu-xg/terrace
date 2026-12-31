@@ -135,7 +135,7 @@ func TestWorktreePreparationCopiesOnlyAllowedIgnoredFiles(t *testing.T) {
 	write(t, filepath.Join(repo, "tracked.txt"), "local tracked changes\n")
 	paths := []string{".env", ".env.local", "config/local.yaml", "tracked.txt"}
 	command := `test -f .env && printf '%s\n' "$PWD" "$TERRACE_SOURCE_DIR" "$TERRACE_WORKTREE_DIR" "$TERRACE_BRANCH" > setup-result`
-	must(t, m.PrepareWorktree(repo, dir, branch, paths, command))
+	must(t, m.PrepareWorktree(repo, dir, branch, paths, command, nil))
 
 	for name, expected := range map[string]string{
 		".env": "test-only copied value\n", ".env.local": "existing destination\n",
@@ -180,7 +180,7 @@ func TestWorktreePreparationRejectsEscapesAndUnignoredFiles(t *testing.T) {
 	must(t, os.Symlink(external, filepath.Join(dir, "config")))
 
 	for _, path := range []string{"../escape", ".env*", ".git/config", "unignored", ".env.escape", "config/local.yaml"} {
-		err := m.PrepareWorktree(repo, dir, branch, []string{path}, "touch should-not-run")
+		err := m.PrepareWorktree(repo, dir, branch, []string{path}, "touch should-not-run", nil)
 		var step *PreparationError
 		if !errors.As(err, &step) || step.Step != "copy" || step.Path != path ||
 			strings.Contains(err.Error(), "test value") {
@@ -200,14 +200,14 @@ func TestWorktreePreparationRejectsEscapesAndUnignoredFiles(t *testing.T) {
 func TestWorktreeSetupFailureIsRedactedAndKillsProcessGroupOnTimeout(t *testing.T) {
 	m, repo, root := prepRepo(t)
 	dir, branch, _ := newWorktree(t, m, repo, root)
-	err := m.PrepareWorktree(repo, dir, branch, []string{".env"}, "cat .env; cat .env >&2; exit 17")
+	err := m.PrepareWorktree(repo, dir, branch, []string{".env"}, "cat .env; cat .env >&2; exit 17", nil)
 	var step *PreparationError
 	if !errors.As(err, &step) || step.Step != "setup" || !strings.Contains(err.Error(), "exit status 17") ||
 		strings.Contains(err.Error(), "test-only copied value") {
 		t.Fatalf("unexpected setup error: %v", err)
 	}
 	started := time.Now()
-	err = runSetupCommand(repo, dir, branch, `(sleep 1; touch child-survived) & touch setup-started; wait`, 250*time.Millisecond)
+	err = runSetupCommand(repo, dir, branch, `(sleep 1; touch child-survived) & touch setup-started; wait`, 250*time.Millisecond, nil)
 	if !errors.Is(err, context.DeadlineExceeded) || time.Since(started) >= time.Second {
 		t.Fatalf("setup did not time out promptly: %v after %s", err, time.Since(started))
 	}

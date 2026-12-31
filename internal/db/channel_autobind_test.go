@@ -61,7 +61,7 @@ func TestAutoBindPolicyRunningMode(t *testing.T) {
 
 func TestAutoBindSteerIndependentOfCoordinatorMode(t *testing.T) {
 	d, template, p, e := directFixture(t)
-	_, err := d.UpdateProject(template.ID, model.ProjectPatch{CoordinatorRunningMode: pointer(model.CoordinatorRunningModeQueue)})
+	_, err := d.UpdateProject(template.ID, model.ProjectPatch{ExecPolicy: &model.ExecutionPolicy{EnvMode: "allowlist"}, CoordinatorRunningMode: pointer(model.CoordinatorRunningModeQueue)})
 	check(t, err)
 	p.RunningMode = "steer"
 	check(t, d.SetAutoBindPolicy("adapter", &p))
@@ -72,6 +72,9 @@ func TestAutoBindSteerIndependentOfCoordinatorMode(t *testing.T) {
 	project, err := d.GetProject(r.Resolution.NewProject.ID)
 	check(t, err)
 	equal(t, project.CoordinatorRunningMode, model.CoordinatorRunningModeQueue)
+	if !project.ExecPolicy.ConfiguresEnv() {
+		t.Fatal("lost template policy")
+	}
 	queued, err := d.GetQueuedTurn(r.ThreadID, r.QueueID)
 	check(t, err)
 	equal(t, queued.Mode, "steer")
@@ -259,7 +262,7 @@ func TestAutoBindUpgradeFrom44(t *testing.T) {
 
 	check(t, d.migrate())
 	check(t, d.conn.QueryRow("SELECT max(version) FROM schema_migrations").Scan(&version))
-	equal(t, version, chatVersion)
+	equal(t, version, execPolicyVersion)
 	var storedMode string
 	check(t, d.conn.QueryRow("SELECT running_mode FROM channel_autobind_policies WHERE adapter_id='adapter'").Scan(&storedMode))
 	equal(t, storedMode, "queue")
@@ -304,7 +307,7 @@ func TestAutoBindUpgradeFrom34(t *testing.T) {
 	check(t, d.conn.QueryRow("SELECT count(*) FROM channel_autobind_disabled WHERE adapter_id=? AND conversation_id=?", b.AdapterID, b.ConversationID).Scan(&n))
 	equal(t, n, 1)
 	check(t, d.conn.QueryRow("SELECT max(version) FROM schema_migrations").Scan(&version))
-	equal(t, version, chatVersion)
+	equal(t, version, execPolicyVersion)
 	policy, err := d.AutoBindPolicy(b.AdapterID)
 	check(t, err)
 	equal(t, policy, nil)
@@ -382,7 +385,7 @@ func TestAutoBindTopicModeUpgradeFrom50(t *testing.T) {
 	equal(t, version, 50)
 	check(t, d.migrate())
 	check(t, d.conn.QueryRow("SELECT max(version) FROM schema_migrations").Scan(&version))
-	equal(t, version, chatVersion)
+	equal(t, version, execPolicyVersion)
 	got, err := d.AutoBindPolicy("adapter")
 	check(t, err)
 	p.TopicMode = "shared"

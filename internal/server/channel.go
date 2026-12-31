@@ -35,7 +35,7 @@ func channelError(err error) error {
 	}
 }
 
-func (s *Server) bindingAPI(w http.ResponseWriter, r *http.Request) (any, error) {
+func (s *Server) bindingAPI(w http.ResponseWriter, r *http.Request, operator bool) (any, error) {
 	project := projectID(r)
 	switch r.Method {
 	case http.MethodGet, http.MethodHead:
@@ -57,6 +57,11 @@ func (s *Server) bindingAPI(w http.ResponseWriter, r *http.Request) (any, error)
 		if strings.HasPrefix(body.ThreadID, "chat_") {
 			return nil, notFound("Thread not found")
 		}
+		if !operator {
+			if err := s.authorizeExecPolicy(r, body.ExecPolicy); err != nil {
+				return nil, err
+			}
+		}
 		body.ProjectID = project
 		if body.ThreadID == "" {
 			coord, err := s.store.GetCoordinatorThread(project)
@@ -72,9 +77,10 @@ func (s *Server) bindingAPI(w http.ResponseWriter, r *http.Request) (any, error)
 		return response{"binding": b}, channelError(err)
 	default:
 		var body struct {
-			Topic   *string   `json:"topic_mode"`
-			Running *string   `json:"running_mode"`
-			Owners  *[]string `json:"owner_ids"`
+			Topic      *string         `json:"topic_mode"`
+			Running    *string         `json:"running_mode"`
+			Owners     *[]string       `json:"owner_ids"`
+			ExecPolicy execPolicyInput `json:"exec_policy"`
 		}
 		disable := r.Method == "DELETE"
 		if !disable {
@@ -82,7 +88,12 @@ func (s *Server) bindingAPI(w http.ResponseWriter, r *http.Request) (any, error)
 				return nil, err
 			}
 		}
-		err := s.orch.ConfigureChannel(project, r.PathValue("binding_id"), body.Topic, body.Running, body.Owners, disable)
+		if !operator {
+			if err := s.authorizeExecPolicy(r, body.ExecPolicy.policy); err != nil {
+				return nil, err
+			}
+		}
+		err := s.orch.ConfigureChannel(project, r.PathValue("binding_id"), body.Topic, body.Running, body.Owners, disable, body.ExecPolicy.policy)
 		return response{"ok": true}, channelError(err)
 	}
 }

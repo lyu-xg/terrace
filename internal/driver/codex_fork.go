@@ -7,11 +7,16 @@ import (
 	"os/exec"
 	"strings"
 	"time"
+
+	"github.com/lyu-xg/terrace/internal/model"
 )
 
 // ForkSession uses a separate app-server connection. Never resume the source,
 // register a steer target, attach a project bridge or start a turn.
-func (d codexDriver) ForkSession(ctx context.Context, sessionID, workdir string) (string, error) {
+func (d codexDriver) ForkSession(ctx context.Context, sessionID, workdir string, policy *model.ExecutionPolicy) (string, error) {
+	if err := policy.Validate(); err != nil {
+		return "", err
+	}
 	if strings.TrimSpace(sessionID) == "" {
 		return "", errors.New("missing Codex session id")
 	}
@@ -28,6 +33,7 @@ func (d codexDriver) ForkSession(ctx context.Context, sessionID, workdir string)
 	rpc := newCodexRPC(stdin, runCtx, stop, nil)
 	cmd := exec.Command(d.bin, "app-server", "--stdio")
 	cmd.Dir = workdir
+	cmd.Env = driverExecEnv(model.TurnRequest{ExecPolicy: policy})
 	cmd.Stdin = input
 	var response any
 	var rpcErr error

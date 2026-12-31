@@ -17,6 +17,7 @@ type BridgeDriverCapability struct {
 	Efforts  []string `json:"efforts"`
 }
 type BridgeCapabilities struct {
+	SupportsExecPolicy     bool                     `json:"exec_policy,omitempty"`
 	OS                     string                   `json:"os"`
 	Arch                   string                   `json:"arch"`
 	MaxConcurrentTurns     int                      `json:"max_concurrent_turns"`

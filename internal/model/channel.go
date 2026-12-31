@@ -15,19 +15,20 @@ var ErrChannelMessageImmutable = errors.New("send a separate correction to prese
 var ErrChannelUnbound = errors.New("conversation is unbound")
 
 type ChannelBinding struct {
-	ID                string   `json:"id"`
-	ProjectID         string   `json:"project_id"`
-	AdapterID         string   `json:"adapter_id"`
-	ConversationID    string   `json:"conversation_id"`
-	ConversationKind  string   `json:"conversation_kind"`
-	LastSeen          string   `json:"last_seen,omitempty"`
-	ConversationTitle string   `json:"conversation_title,omitempty"`
-	ThreadID          string   `json:"thread_id,omitempty"`
-	TopicMode         string   `json:"topic_mode"`
-	RunningMode       string   `json:"running_mode"`
-	OwnerIDs          []string `json:"owner_ids"`
-	DisabledAt        string   `json:"disabled_at,omitempty"`
-	DeadItems         int      `json:"dead_items,omitempty"`
+	ExecPolicy        *ExecutionPolicy `json:"exec_policy,omitempty"`
+	ID                string           `json:"id"`
+	ProjectID         string           `json:"project_id"`
+	AdapterID         string           `json:"adapter_id"`
+	ConversationID    string           `json:"conversation_id"`
+	ConversationKind  string           `json:"conversation_kind"`
+	LastSeen          string           `json:"last_seen,omitempty"`
+	ConversationTitle string           `json:"conversation_title,omitempty"`
+	ThreadID          string           `json:"thread_id,omitempty"`
+	TopicMode         string           `json:"topic_mode"`
+	RunningMode       string           `json:"running_mode"`
+	OwnerIDs          []string         `json:"owner_ids"`
+	DisabledAt        string           `json:"disabled_at,omitempty"`
+	DeadItems         int              `json:"dead_items,omitempty"`
 }
 
 type ChannelConversation struct {
@@ -345,9 +346,10 @@ type ChannelStore interface {
 	ChannelInventory(project string) (ChannelInventory, error)
 	RecordChannelDiscovery(adapter string, conversation ChannelConversation) error
 	ListChannelDiscoveries() ([]ChannelDiscovery, error)
+	ChannelExecutionPolicy(project, thread, binding string, related ...string) (*ExecutionPolicy, error)
 	ListChannelBindings(projectID, adapterID string) ([]ChannelBinding, error)
 	CreateChannelBinding(ChannelBinding, bool) (*ChannelBinding, error)
-	ConfigureChannelBinding(project, id string, topic, running *string, owners *[]string, disable bool) error
+	ConfigureChannelBinding(project, id string, topic, running *string, owners *[]string, disable bool, policy ...*ExecutionPolicy) error
 	AcceptChannelEvent(adapter string, event ChannelEvent, admission *ChannelEventAdmission) (ChannelResult, error)
 	SameChannelTarget(binding string, a, b ChannelTarget) (bool, error)
 	ClaimChannelDeadNotice(adapter string) (*ChannelDeadNotice, error)

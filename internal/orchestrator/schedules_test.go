@@ -49,6 +49,9 @@ func heartbeatFailure(t *testing.T, d *db.Database) string {
 func TestHeartbeatIsolation(t *testing.T) {
 	o, d, driver, s := heartbeatFixture(t)
 	o.SetGlobalInstructions("Use short replies.")
+	if _, err := d.UpdateProject(testProject, model.ProjectPatch{ExecPolicy: &model.ExecutionPolicy{EnvMode: "allowlist"}}); err != nil {
+		t.Fatal(err)
+	}
 	for range 2 {
 		if _, err := o.RunSchedule(*s); err != nil {
 			t.Fatal(err)
@@ -62,7 +65,7 @@ func TestHeartbeatIsolation(t *testing.T) {
 	}
 	run := receive(t, driver.runs)
 	q := run.request
-	if q.SystemContext != heartbeatInstruction {
+	if q.SystemContext != heartbeatInstruction || !q.ExecPolicy.ConfiguresEnv() {
 		t.Fatal("heartbeat must use its isolated instructions")
 	}
 	if !r.Cause.ScheduledRoot() || q.Scheduled != model.ProjectHeartbeat || !q.ReadOnly || !q.PinRuntime || q.UnrestrictedMode || q.SVP || q.ScheduledBrief || q.MCPToken != "" || q.HubSock != "" || q.Attachments != nil || q.ExtraDirs != nil || q.RemoteSessionID != "" || q.FederationTools || !strings.Contains(q.Prompt, id) || strings.Contains(q.Prompt, "private") {

@@ -353,8 +353,13 @@ func (o *Orchestrator) invokeHeartbeat(t model.Thread, turn *activeTurn, stream 
 	if err != nil || driver == nil || driver.Name() != t.Driver {
 		return ErrDriverUnavailable
 	}
+	policy, err := o.threadExecutionPolicy(t)
+	if err != nil {
+		return err
+	}
 	req := model.TurnRequest{
-		Scheduled: model.ProjectHeartbeat, ScheduledCause: turn.input.cause,
+		ExecPolicy: policy,
+		Scheduled:  model.ProjectHeartbeat, ScheduledCause: turn.input.cause,
 		ProjectID: t.ProjectID, ThreadID: t.ID, Role: "worker", Model: t.Model,
 		ReadOnly: true, PinRuntime: true, SystemContext: heartbeatInstruction, Prompt: turn.input.prompt,
 	}
@@ -380,6 +385,7 @@ func (o *Orchestrator) invokeHeartbeat(t model.Thread, turn *activeTurn, stream 
 	guard := turn.guard
 	if turn.detached != nil {
 		turn.detached.snapshot.Guard = guard
+		turn.detached.snapshot.ExecPolicy = policy
 		err = o.saveDetachedStateLocked(turn, nil)
 	}
 	o.mu.Unlock()

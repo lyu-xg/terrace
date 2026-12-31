@@ -510,7 +510,6 @@ func (o *Orchestrator) invokeDriver(thread model.Thread, turn *activeTurn, strea
 		SystemContext: systemContext, RemoteSessionID: thread.RemoteSessionID,
 		CtxDir: ctxDir, HubSock: o.dirs.HubSockPath, MCPBridgeCmd: slices.Clone(o.mcpBridgeCmd),
 		Attachments: turn.input.attachments, ScheduledBrief: scheduled, Scheduled: turn.input.scheduledKind(),
-		UnrestrictedMode: o.unrestrictedAgents && !scheduled && !turn.input.cause.RestrictsUnrestricted() && !thread.ReadOnly(),
 		ReadOnly:         thread.ReadOnly(),
 		FederationTools:  !turn.input.cause.IsExternal() && o.hasFederationLinks(&thread),
 		ExternalReadOnly: turn.input.externalReadOnly(),
@@ -567,6 +566,15 @@ func (o *Orchestrator) invokeDriver(thread model.Thread, turn *activeTurn, strea
 		o.mu.Unlock()
 		return err
 	}
+	// Resolve after preparation, under the same lock as policy changes.
+	// A slow model lookup must not launch with a superseded policy.
+	policy, err := o.executionPolicy(thread, turn.input.origin)
+	if err != nil {
+		o.mu.Unlock()
+		return err
+	}
+	request.ExecPolicy = policy
+	request.UnrestrictedMode = o.allowUnrestricted(thread, turn.input, policy)
 	if turn.guard.StartedAt.IsZero() && o.guards.status.Policy.Enabled {
 		turn.guard = model.StartGuard(o.guards.status.Policy.Timing, turn.live.ID, thread.ID, o.guardTime())
 	}
@@ -578,7 +586,9 @@ func (o *Orchestrator) invokeDriver(thread model.Thread, turn *activeTurn, strea
 	}
 	if turn.detached != nil {
 		// Reattachment must settle only what this particular attempt received.
-		if !turn.guard.StartedAt.IsZero() || turn.detached.snapshot.OutboundSeenSeq != turn.outboundSeenSeq || turn.detached.snapshot.InitialStatus != stream.initialStatus {
+		if policy != nil || turn.detached.snapshot.ExecPolicy != nil || !turn.guard.StartedAt.IsZero() || turn.detached.snapshot.OutboundSeenSeq != turn.outboundSeenSeq || turn.detached.snapshot.InitialStatus != stream.initialStatus {
+			turn.detached.snapshot.ExecPolicy = policy
+			turn.detached.snapshot.Restricted = !request.UnrestrictedMode
 			turn.detached.snapshot.Guard = turn.guard
 			turn.detached.snapshot.InitialStatus = stream.initialStatus
 			turn.detached.snapshot.OutboundSeenSeq = turn.outboundSeenSeq
@@ -598,6 +608,7 @@ func (o *Orchestrator) invokeDriver(thread model.Thread, turn *activeTurn, strea
 		o.mu.Unlock()
 		return o.tailDetached(thread, turn, stream)
 	}
+	turn.execPolicy = policy
 	turn.driver = driver
 	request.MCPToken = o.tokens.Issue(project.ID, thread.ID, thread.Role)
 	turn.token = request.MCPToken

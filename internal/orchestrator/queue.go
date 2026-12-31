@@ -785,7 +785,7 @@ func (o *Orchestrator) stageSteerLocked(ctx context.Context, thread *model.Threa
 	// cannot change the sandbox of a running process.
 	directOwner := input.senderRole == "user" && !input.origin.FromChat() && !input.cause.SuppressesAutoApproval()
 	restartOwner := directOwner && o.unrestrictedAgents && !thread.ReadOnly() && turn != nil &&
-		(turn.input.cause.SuppressesAutoApproval() || o.canElevateSnapshot(turn.detached))
+		(turn.input.cause.SuppressesAutoApproval() || o.canElevateSnapshot(*thread, turn.detached, input))
 	if item == nil && turn != nil && !turn.idleCompact && turn.input.peer == nil && !turn.input.cause.IsExternal() && input.senderRole == "user" {
 		if !restartOwner {
 			input.cause, input.origin = turn.input.cause, turn.input.origin.Inherit()
@@ -837,7 +837,7 @@ func (o *Orchestrator) stageSteerLocked(ctx context.Context, thread *model.Threa
 	} else {
 		allowNative = allowNative && turn.driver != nil && turn.driver.SupportsNativeSteer()
 	}
-	allowNative = allowNative && o.acceptsSteer(*thread, turn, input)
+	allowNative = allowNative && o.acceptsSteer(*thread, turn, input) && o.compatibleExecutionPolicy(*thread, turn, input)
 	if allowNative && input.remoteMessage() {
 		// Bind only across compatible permissions. Never replace an approval
 		// floor or elevate already running restricted work with a trusted steer.

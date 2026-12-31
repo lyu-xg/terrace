@@ -27,12 +27,13 @@ func AssistantAuthorLabel(driver, name string) string {
 
 // Project represents a Terrace workspace project.
 type Project struct {
-	AllowPipelineChecks            bool           `json:"allow_pipeline_checks"`
-	AllowCooperativeReadonlyReview bool           `json:"allow_cooperative_readonly_review"`
-	AllowRepositoryPipelines       bool           `json:"allow_repository_pipelines"`
-	DefaultBridgeID                string         `json:"default_bridge_id,omitempty"`
-	CoordinatorFallback            FallbackPolicy `json:"coordinator_fallback"`
-	WorkerFallback                 FallbackPolicy `json:"worker_fallback"`
+	ExecPolicy                     *ExecutionPolicy `json:"exec_policy,omitempty"`
+	AllowPipelineChecks            bool             `json:"allow_pipeline_checks"`
+	AllowCooperativeReadonlyReview bool             `json:"allow_cooperative_readonly_review"`
+	AllowRepositoryPipelines       bool             `json:"allow_repository_pipelines"`
+	DefaultBridgeID                string           `json:"default_bridge_id,omitempty"`
+	CoordinatorFallback            FallbackPolicy   `json:"coordinator_fallback"`
+	WorkerFallback                 FallbackPolicy   `json:"worker_fallback"`
 
 	ID                     string   `json:"id"`
 	Name                   string   `json:"name"`
@@ -605,7 +606,8 @@ type DriverEvent struct {
 
 // TurnRequest holds everything an AgentDriver needs to run one turn.
 type TurnRequest struct {
-	ChatWebSearch    bool `json:",omitempty"`
+	ExecPolicy       *ExecutionPolicy `json:"exec_policy,omitempty"`
+	ChatWebSearch    bool             `json:",omitempty"`
 	Compact          bool
 	ReadOnly         bool
 	CanForwardAsk    bool

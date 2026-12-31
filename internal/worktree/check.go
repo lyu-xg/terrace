@@ -6,6 +6,8 @@ import (
 	"os/exec"
 	"strings"
 	"time"
+
+	"github.com/lyu-xg/terrace/internal/model"
 )
 
 const CheckTimeout = 120 * time.Second
@@ -23,7 +25,10 @@ func (w *logTail) Write(p []byte) (int, error) {
 	return len(p), nil
 }
 
-func RunBranchCheck(ctx context.Context, dir, head, command string) (status, summary, output string) {
+func RunBranchCheck(ctx context.Context, dir, head, command string, policy *model.ExecutionPolicy) (status, summary, output string) {
+	if err := policy.Validate(); err != nil {
+		return "unknown", err.Error(), ""
+	}
 	if !matchesCleanHead(dir, head) {
 		return "unknown", "The worktree changed before the check started", ""
 	}
@@ -32,7 +37,7 @@ func RunBranchCheck(ctx context.Context, dir, head, command string) (status, sum
 	tail := new(logTail)
 	cmd := exec.Command("/bin/sh", "-c", command)
 	cmd.Dir = dir
-	cmd.Env = localGitEnv(cmd.Environ())
+	cmd.Env = localGitEnv(policy.Environment(cmd.Environ(), "TERRACE_WORKTREE_DIR="+dir))
 	cmd.Stdout, cmd.Stderr = tail, tail
 	err := runProcessGroup(ctx, cmd)
 	output = strings.ToValidUTF8(string(tail.data), "")

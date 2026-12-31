@@ -33,6 +33,7 @@ import (
 type bridgeFixture struct {
 	dbPath         string
 	localWorkspace bool
+	execPolicy     bool
 	nativeSteer    bool
 	t              *testing.T
 	ctx            context.Context
@@ -183,7 +184,7 @@ func (f *bridgeFixture) connect(boot string, code websocket.StatusCode, inventor
 		v = 2
 	}
 	caps := wire{
-		"max_concurrent_turns": 2, "supports_git_sync": true, "supports_local_workspace": f.localWorkspace, "supports_native_steer": f.nativeSteer,
+		"max_concurrent_turns": 2, "supports_git_sync": true, "supports_local_workspace": f.localWorkspace, "supports_native_steer": f.nativeSteer, "exec_policy": f.execPolicy,
 		"drivers": []model.BridgeDriverCapability{{Name: "claude", LoggedIn: true, Models: []string{"example"}, Efforts: []string{"high"}}},
 	}
 	f.send(c, wire{"type": "bridge.hello", "client_version": "v1.4.0", "bridge_id": f.id, "wire_version": v, "mode": f.ticket.Mode, "instance_boot_id": boot, "client_nonce": "nonce", "capabilities": caps})

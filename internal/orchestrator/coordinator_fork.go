@@ -12,7 +12,7 @@ import (
 var ErrInvalidForkSource = errors.New("only an active Coordinator can be forked")
 
 type sessionForker interface {
-	ForkSession(ctx context.Context, sessionID, workdir string) (string, error)
+	ForkSession(ctx context.Context, sessionID, workdir string, policy *model.ExecutionPolicy) (string, error)
 }
 
 func (o *Orchestrator) forkSourceLocked(id string) (*model.Thread, error) {
@@ -48,7 +48,11 @@ func (o *Orchestrator) nativeFork(ctx context.Context, source model.Thread, head
 	}
 	ctx, cancel := context.WithTimeout(ctx, 5*time.Second)
 	defer cancel()
-	id, err := forker.ForkSession(ctx, source.RemoteSessionID, source.Workdir)
+	policy, err := o.threadExecutionPolicy(source)
+	if err != nil {
+		return nil
+	}
+	id, err := forker.ForkSession(ctx, source.RemoteSessionID, source.Workdir, policy)
 	id = strings.TrimSpace(id)
 	if err != nil || ctx.Err() != nil || id == "" || id == source.RemoteSessionID {
 		return nil

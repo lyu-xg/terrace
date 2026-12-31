@@ -14,7 +14,23 @@ import (
 	"github.com/lyu-xg/terrace/internal/worktree"
 )
 
+// Keep omission distinct from null and {} on PATCH.
+type execPolicyInput struct{ policy *model.ExecutionPolicy }
+
+func (in *execPolicyInput) UnmarshalJSON(data []byte) error {
+	in.policy = &model.ExecutionPolicy{}
+	return json.Unmarshal(data, in.policy)
+}
+
+func (s *Server) authorizeExecPolicy(r *http.Request, policy *model.ExecutionPolicy) error {
+	if policy != nil && !s.isInstanceOwner(r, instanceOwnerSubject()) {
+		return forbidden("Direct SSO as the instance owner is required for exec_policy")
+	}
+	return nil
+}
+
 type projectInput struct {
+	ExecPolicy                     execPolicyInput       `json:"exec_policy"`
 	CoordinatorFallback            *model.FallbackPolicy `json:"coordinator_fallback"`
 	WorkerFallback                 *model.FallbackPolicy `json:"worker_fallback"`
 	Name                           *string               `json:"name"`
@@ -117,6 +133,9 @@ func (s *Server) createProject(w http.ResponseWriter, r *http.Request) (any, err
 	}
 	var body projectInput
 	if err := decodeBody(w, r, &body, jsonLimit, false); err != nil {
+		return nil, err
+	}
+	if err := s.authorizeExecPolicy(r, body.ExecPolicy.policy); err != nil {
 		return nil, err
 	}
 	if err := s.authorizePipelineSettings(r, body); err != nil {
@@ -252,7 +271,7 @@ func (s *Server) prepareProject(body projectInput, rollback *workspaceRollback) 
 		return model.Project{}, err
 	}
 	return model.Project{
-		Name: name, Description: value(body.Description), WorkspacePath: workspace,
+		ExecPolicy: body.ExecPolicy.policy, Name: name, Description: value(body.Description), WorkspacePath: workspace,
 		ExtraDirs: extra, CustomInstructions: value(body.CustomInstructions), WorkerPlaybook: value(body.WorkerPlaybook),
 		CoordinatorDriver: cd, CoordinatorModel: cm, CoordinatorEffort: ce,
 		WorkerDriver: wd, WorkerModel: wm, WorkerEffort: we,
@@ -473,6 +492,9 @@ func (s *Server) updateProject(w http.ResponseWriter, r *http.Request) (any, err
 	if err := decodeBody(w, r, &body, jsonLimit, false); err != nil {
 		return nil, err
 	}
+	if err := s.authorizeExecPolicy(r, body.ExecPolicy.policy); err != nil {
+		return nil, err
+	}
 	var defaultBridge *string
 	if body.DefaultBridgeID != nil {
 		if _, err := s.bridgeActor(r); err != nil {
@@ -592,8 +614,8 @@ func (s *Server) updateProject(w http.ResponseWriter, r *http.Request) (any, err
 		body.WorkspacePath = &path
 	}
 	updated, err := s.orch.UpdateProjectSettings(project.ID, model.ProjectPatch{
-		DefaultBridgeID: defaultBridge,
-		Name:            body.Name, Description: body.Description, WorkspacePath: body.WorkspacePath,
+		ExecPolicy: body.ExecPolicy.policy, DefaultBridgeID: defaultBridge,
+		Name: body.Name, Description: body.Description, WorkspacePath: body.WorkspacePath,
 		ExtraDirs: body.ExtraDirs, CustomInstructions: body.CustomInstructions, WorkerPlaybook: body.WorkerPlaybook,
 		CoordinatorDriver: body.CoordinatorDriver, CoordinatorModel: body.CoordinatorModel, CoordinatorEffort: coordEffort,
 		WorkerDriver: body.WorkerDriver, WorkerModel: body.WorkerModel, WorkerEffort: workerEffort,

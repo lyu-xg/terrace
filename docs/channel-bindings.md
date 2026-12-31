@@ -235,3 +235,35 @@ If the expanded name exceeds the project-name limit, the conversation appears in
 Upgrade the Feishu adapter alongside core before enabling the policy. The adapter resolves a new internal direct chat using sender and conversation metadata before fetching content or uploading the first attachment. It retains the draft on a conflict, rate limit or temporary failure and delivers the first event through the usual queue and deduplication. Older adapters can discard an unbound draft during discovery.
 
 An adapter can list its own pending discoveries with `GET /channel/v1/discoveries` using its bearer token on the adapter listener. Each row contains only `id`, `kind`, `title` and `last_seen`.
+
+## Workspace execution policies
+
+Schema 56 adds an optional `exec_policy` to each project and channel binding. Existing rows keep the host environment. The instance owner can sign in directly through SSO and send the following body to `PATCH /api/projects/{id}` or `PATCH /api/projects/{id}/channel-bindings/{binding_id}`.
+
+```json
+{
+  "exec_policy": {
+    "env_mode": "allowlist",
+    "env_allowlist": ["HTTPS_PROXY", "NO_PROXY"],
+    "env_set": {"APP_REGION": "test"},
+    "unrestricted": false
+  }
+}
+```
+
+A patch replaces the entire policy at that level. Omit `exec_policy` to preserve it or send `null` or `{}` to clear it. The root operator can also configure a binding through the dedicated operator socket.
+
+```sh
+terrace channel configure --server /run/terrace-operator/manage.sock \
+  --project PROJECT_ID --binding BINDING_ID \
+  --exec-policy '{"env_mode":"allowlist","env_allowlist":[],"unrestricted":false}'
+```
+
+- An allowlist at either level applies. Two allowlists intersect, so the example binding removes both proxy variables from the project example. Matching is exact and case-sensitive. An empty list keeps only basic runtime variables (`PATH`, home, user, shell, temporary directory, locale, terminal and XDG paths), static settings and required driver wiring.
+- Workers, pipeline stages and compaction inherit active bindings from the thread, its parent and its pipeline owner. A queued delivery keeps its explicit binding policy even after the binding is disabled.
+- Static values override inherited values. Apply project settings first, then active bindings in ascending binding ID order, then the explicit delivery binding. Later values win on duplicate keys. Without `env_mode`, static values alone leave host inheritance enabled. Use only non-secret settings. Values are stored in plaintext and visible in configuration responses.
+- Static settings cannot replace runtime paths, user identity or driver directories (`CODEX_HOME`, `CLAUDE_CONFIG_DIR`, `PI_CODING_AGENT_DIR`). Allowlist mode inherits these from the host. Terrace can override them for isolated sessions.
+- Each list or map accepts up to 128 entries. Use ASCII shell variable names of up to 128 characters. Values may contain up to 4096 bytes without NUL, CR or LF. Loader, shell startup and Terrace internal names are reserved. A merged policy exceeding the limits stops the launch.
+- Setting `unrestricted` to false at either level forces restricted execution, including for internal members. True grants no additional privileges. Agents cannot change these settings through Project Hub.
+- Changes apply to new launches. Stop running turns first if immediate isolation is required. On a remote runner, names refer to that runner's environment. Turns requiring filtering or static settings stay queued until a bridge advertises `exec_policy` support.
+- Filtering limits the environment passed to workspace drivers, worktree setup and branch checks. It does not isolate files, login profiles, network access or other processes running as the same operating-system user. Keep credentials out of shared homes and startup files. Standalone chat retains its separate environment rules.

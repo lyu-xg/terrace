@@ -123,7 +123,23 @@ func TestPipelineUnattended(t *testing.T) {
 			o.dirs.WorktreesDir = t.TempDir()
 			yes := true
 			cmd := "test -f fixed || { echo missing; exit 1; }"
-			_, err := store.UpdateProject(testProject, model.ProjectPatch{CheckCmd: &cmd, AllowPipelineChecks: &yes, AllowCooperativeReadonlyReview: &yes})
+			patch := model.ProjectPatch{CheckCmd: &cmd, AllowPipelineChecks: &yes, AllowCooperativeReadonlyReview: &yes}
+			if mode == "cooperative" {
+				owner, err := store.GetCoordinatorThread(testProject)
+				if err != nil {
+					t.Fatal(err)
+				}
+				b := bindTestChannel(t, o, owner, "queue")
+				p := &model.ExecutionPolicy{EnvMode: "allowlist", EnvSet: map[string]string{"MODE": "isolated"}, Unrestricted: new(false)}
+				if err := o.ConfigureChannel(testProject, b.ID, nil, nil, nil, false, p); err != nil {
+					t.Fatal(err)
+				}
+				t.Setenv("FAKE_SECRET_TOKEN", "private")
+				probe := `test -z "${FAKE_SECRET_TOKEN+x}" && test "$MODE" = isolated && test "$TERRACE_WORKTREE_DIR" = "$PWD" || exit 1`
+				patch.WorktreeSetupCmd = &probe
+				cmd = probe + "; " + cmd
+			}
+			_, err := store.UpdateProject(testProject, patch)
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -158,6 +174,9 @@ func TestPipelineUnattended(t *testing.T) {
 				case run := <-driver.runs:
 					calls++
 					r := run.request
+					if mode == "cooperative" && (!r.ExecPolicy.RestrictsExecution() || r.ExecPolicy.EnvMode != "allowlist" || r.ExecPolicy.EnvSet["MODE"] != "isolated") {
+						t.Fatal("stage did not inherit owner policy")
+					}
 					if r.Role != "worker" {
 						t.Fatal("Coordinator inference")
 					}

@@ -30,7 +30,7 @@ func TestChannelCLIAutoBindRunningMode(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer store.Close()
-	p, _, err := store.CreateProject(model.Project{Name: "Template", WorkspacePath: root})
+	p, coord, err := store.CreateProject(model.Project{Name: "Template", WorkspacePath: root})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -82,6 +82,31 @@ func TestChannelCLIAutoBindRunningMode(t *testing.T) {
 	show("steer", "per_topic")
 	cli("", "set", append(args, "--topic-mode", "on_reply")...)
 	show("queue", "on_reply")
+
+	t.Run("exec policy", func(t *testing.T) {
+		b, err := store.CreateChannelBinding(model.ChannelBinding{ProjectID: p.ID, ThreadID: coord.ID, AdapterID: "mock", ConversationID: "room", ConversationKind: "group"}, false)
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, raw := range []string{`{"unrestricted":false}`, `null`, `{"env_set":{"LD_PRELOAD":"private-test-value"}}`} {
+			cmd := exec.CommandContext(t.Context(), bin, "channel", "configure", "--server", socket, "--project", p.ID, "--binding", b.ID, "--exec-policy", raw)
+			cmd.Env = append(os.Environ(), "GORACE=atexit_sleep_ms=0")
+			out, err := cmd.CombinedOutput()
+			if strings.Contains(raw, "LD_PRELOAD") {
+				if err == nil || bytes.Contains(out, []byte("private-test-value")) {
+					t.Fatal("accepted or exposed invalid flag")
+				}
+				continue
+			}
+			if err != nil {
+				t.Fatal(err)
+			}
+			got, err := store.GetChannelBinding(p.ID, b.ID)
+			if err != nil || got.ExecPolicy.RestrictsExecution() != (raw != "null") {
+				t.Fatal("incorrect CLI policy", err)
+			}
+		}
+	})
 }
 
 func TestChannelCLICutover(t *testing.T) {

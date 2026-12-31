@@ -24,6 +24,7 @@ var ErrRequestUnavailable = errors.New("The thread request is no longer availabl
 
 // ProjectPatch specifies optional fields for updating a project.
 type ProjectPatch struct {
+	ExecPolicy                                                                    *ExecutionPolicy
 	AllowPipelineChecks, AllowCooperativeReadonlyReview, AllowRepositoryPipelines *bool
 	DefaultBridgeID                                                               *string
 	CoordinatorFallback, WorkerFallback                                           *FallbackPolicy

@@ -57,11 +57,14 @@ func TestIdleCompactWebSteerKeepsRoutingCause(t *testing.T) {
 	if _, err := store.UpdateThread(c.ID, model.ThreadPatch{RemoteSessionID: new("warm"), ContextTokens: new(150000)}); err != nil {
 		t.Fatal(err)
 	}
+	if _, err := store.UpdateProject(c.ProjectID, model.ProjectPatch{ExecPolicy: &model.ExecutionPolicy{EnvMode: "allowlist"}}); err != nil {
+		t.Fatal(err)
+	}
 	guard := model.IdleCompactGuard{IdleBefore: time.Now().Add(time.Minute), MinTokens: 150000, MinRatio: .4}
 	if err := o.StartIdleCompact(t.Context(), c.ID, guard, nil); err != nil {
 		t.Fatal(err)
 	}
-	if !receive(t, driver.runs).request.Compact {
+	if q := receive(t, driver.runs).request; !q.Compact || !q.ExecPolicy.ConfiguresEnv() {
 		t.Fatal("expected background compact")
 	}
 

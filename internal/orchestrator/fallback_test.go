@@ -24,7 +24,7 @@ func TestQuotaRetryAndReturn(t *testing.T) {
 	o, store, _, _ := handoffFixture(t)
 	coord, _ := coordinatorPair(t, store)
 	policy := model.FallbackPolicy{Enabled: true, Runtimes: []model.Runtime{{Driver: "codex", Model: "alternate"}}}
-	if _, err := store.UpdateProject(testProject, model.ProjectPatch{CoordinatorFallback: &policy}); err != nil {
+	if _, err := store.UpdateProject(testProject, model.ProjectPatch{CoordinatorFallback: &policy, ExecPolicy: &model.ExecutionPolicy{EnvMode: "allowlist"}}); err != nil {
 		t.Fatal(err)
 	}
 	var calls []model.TurnRequest
@@ -43,7 +43,7 @@ func TestQuotaRetryAndReturn(t *testing.T) {
 	send("previous question")
 	send("this question")
 	send("follow-up")
-	if len(calls) != 4 || calls[1].RemoteSessionID != "remote" || calls[2].RemoteSessionID != "" || calls[2].Model != "alternate" || calls[3].Model != "alternate" || !strings.Contains(calls[2].TurnContext, "previous question") {
+	if len(calls) != 4 || !calls[2].ExecPolicy.ConfiguresEnv() || calls[1].RemoteSessionID != "remote" || calls[2].RemoteSessionID != "" || calls[2].Model != "alternate" || calls[3].Model != "alternate" || !strings.Contains(calls[2].TurnContext, "previous question") {
 		t.Fatalf("bad retry, calls=%d", len(calls))
 	}
 	msgs, err := store.ListMessages(coord.ID, 20)

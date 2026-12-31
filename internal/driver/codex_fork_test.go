@@ -6,10 +6,14 @@ import (
 	"path/filepath"
 	"testing"
 	"time"
+
+	"github.com/lyu-xg/terrace/internal/model"
 )
 
 func TestCodexForkSession(t *testing.T) {
+	t.Setenv("FAKE_SECRET_TOKEN", "topsecret")
 	const initScript = `
+[ -z "${FAKE_SECRET_TOKEN+x}" ] || exit 2
 IFS= read -r init
 printf '%s\n' "$init" > rpc.jsonl
 printf '%s\n' '{"id":1,"result":{"userAgent":"fixture"}}'
@@ -27,8 +31,9 @@ printf '%s\n' '{"method":"thread/started","params":{"thread":{"id":"ignore"}}}'
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			req := fixtureRequest(t)
+			req.ExecPolicy = &model.ExecutionPolicy{EnvMode: "allowlist"}
 			d := mockCLI(t, req, "codex", initScript+"printf '%s\\n' '"+tc.reply+"'\nif IFS= read -r extra; then exit 2; fi").(codexDriver)
-			id, err := d.ForkSession(t.Context(), "original", req.Workdir)
+			id, err := d.ForkSession(t.Context(), "original", req.Workdir, req.ExecPolicy)
 			if id != tc.want || (err == nil) != (tc.want != "") {
 				t.Fatalf("fork returned %q, %v", id, err)
 			}
@@ -46,10 +51,11 @@ printf '%s\n' '{"method":"thread/started","params":{"thread":{"id":"ignore"}}}'
 		})
 	}
 	req := fixtureRequest(t)
+	req.ExecPolicy = &model.ExecutionPolicy{EnvMode: "allowlist"}
 	d := mockCLI(t, req, "codex", initScript+"exec sleep 60").(codexDriver)
 	ctx, cancel := context.WithTimeout(t.Context(), 150*time.Millisecond)
 	defer cancel()
-	if _, err := d.ForkSession(ctx, "original", req.Workdir); !errors.Is(err, context.DeadlineExceeded) {
+	if _, err := d.ForkSession(ctx, "original", req.Workdir, req.ExecPolicy); !errors.Is(err, context.DeadlineExceeded) {
 		t.Fatalf("timeout: %v", err)
 	}
 }

@@ -78,6 +78,21 @@ func (o *Orchestrator) BridgeFrame(c *bridge.Session, f bridge.Frame) error {
 				return err
 			}
 			for _, ctl := range controls {
+				if ctl.Kind == "steer" {
+					s := bt.turn.detached.snapshot
+					if ctl.QueueID != s.NativeID || bt.turn.reason != "" {
+						continue
+					}
+					if _, err := o.pendingSteerInputLocked(bt.thread, bt.turn, ctl.QueueID); err != nil {
+						if !s.SoftOnly {
+							bt.state.steers = []string{ctl.QueueID}
+							if err := o.cancelLocked(bt.state, "steer"); err != nil {
+								return err
+							}
+						}
+						continue
+					}
+				}
 				sendControl(c, ctl)
 			}
 		}

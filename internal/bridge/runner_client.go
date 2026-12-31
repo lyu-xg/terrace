@@ -74,7 +74,7 @@ func Run(ctx context.Context, id Identity, opts RunOptions) error {
 	}
 	c := &client{Identity: id, RunOptions: opts, endpoint: ep, manager: manager, turns: map[string]*localTurn{}, calls: make(chan localCall)}
 	c.sweepSpools()
-	c.caps = model.BridgeCapabilities{OS: runtime.GOOS, Arch: runtime.GOARCH, MaxConcurrentTurns: opts.MaxTurns, SupportsLocalWorkspace: true, SupportsNativeSteer: true, Drivers: opts.Drivers}
+	c.caps = model.BridgeCapabilities{OS: runtime.GOOS, Arch: runtime.GOARCH, MaxConcurrentTurns: opts.MaxTurns, SupportsExecPolicy: true, SupportsLocalWorkspace: true, SupportsNativeSteer: true, Drivers: opts.Drivers}
 	return c.run(ctx)
 }
 
@@ -175,21 +175,22 @@ type incoming struct {
 	Result    json.RawMessage `json:"result"`
 	Error     string          `json:"error"`
 	model.BridgeControl
-	Thread           string       `json:"thread_id"`
-	Project          string       `json:"project_id"`
-	Role             string       `json:"role"`
-	Driver           string       `json:"driver"`
-	Model            string       `json:"model"`
-	Effort           string       `json:"effort"`
-	System           string       `json:"system_context_template"`
-	Context          string       `json:"turn_context"`
-	Session          string       `json:"remote_session_id"`
-	MCP              string       `json:"mcp_token"`
-	Unrestricted     bool         `json:"unrestricted_mode"`
-	AccessMode       string       `json:"access_mode"`
-	ExternalReadOnly bool         `json:"external_read_only"`
-	Workspace        Workspace    `json:"workspace"`
-	Attachments      []Attachment `json:"attachments"`
+	Thread           string                 `json:"thread_id"`
+	Project          string                 `json:"project_id"`
+	Role             string                 `json:"role"`
+	Driver           string                 `json:"driver"`
+	Model            string                 `json:"model"`
+	Effort           string                 `json:"effort"`
+	System           string                 `json:"system_context_template"`
+	Context          string                 `json:"turn_context"`
+	Session          string                 `json:"remote_session_id"`
+	MCP              string                 `json:"mcp_token"`
+	ExecPolicy       *model.ExecutionPolicy `json:"exec_policy,omitempty"`
+	Unrestricted     bool                   `json:"unrestricted_mode"`
+	AccessMode       string                 `json:"access_mode"`
+	ExternalReadOnly bool                   `json:"external_read_only"`
+	Workspace        Workspace              `json:"workspace"`
+	Attachments      []Attachment           `json:"attachments"`
 }
 type connection struct {
 	*client

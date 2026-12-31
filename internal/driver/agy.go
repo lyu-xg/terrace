@@ -162,7 +162,7 @@ func (d agyDriver) runWorkspaceCLI(ctx context.Context, req model.TurnRequest, b
 	}
 
 	args := []string{"-p", req.Instruction(), "--output-format", "stream-json"}
-	if req.ExecPolicy.ConfiguresEnv() {
+	if req.Sandbox != nil || req.ExecPolicy.ConfiguresEnv() {
 		args = append(args, "--no-server")
 	}
 	args = appendModel(args, "--model", resolvedModel)
@@ -221,7 +221,7 @@ func (d agyDriver) runAttempt(ctx context.Context, req model.TurnRequest, args [
 		cmd.Env = driverExecEnv(req)
 	}
 	cmd.Dir = req.Workdir
-	result, err := runCLI(ctx, cmd, req.StartProcessGroup, req.OnProcess, nil, &cliTerminal{stream: &stream.turnStream, grace: d.terminalGrace}, func(event object) {
+	result, err := runTurnCLI(ctx, cmd, req, req.OnProcess, nil, &cliTerminal{stream: &stream.turnStream, grace: d.terminalGrace}, func(event object) {
 		if retry != nil {
 			retry.observe(event)
 		}

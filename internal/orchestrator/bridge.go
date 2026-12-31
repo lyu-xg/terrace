@@ -62,15 +62,82 @@ func (o *Orchestrator) SetBridgeServer(s *bridge.Server) { o.bridges = s }
 func (o *Orchestrator) BridgeUpdated(id string) {
 	o.bus.Publish("bridge.updated", map[string]any{"bridge_id": id})
 }
-func (o *Orchestrator) ThreadBridge(thread string) (*model.AgentBridge, error) {
+
+// Policy placement is resolved per turn. Never persist it as a worker assignment.
+func (o *Orchestrator) policyRunner(project, assigned string, p *model.ExecutionPolicy) (*model.AgentBridge, error) {
 	if o.bridgeDB == nil {
-		return nil, nil
+		return nil, errors.New("runner_bridge storage unavailable")
 	}
-	w, err := o.bridgeDB.GetBridgeWorker(thread)
-	if err != nil || w == nil {
+	selector := p.RunnerBridge
+	if selector == "" {
+		selector = assigned
+	}
+	if selector == "" {
+		return nil, errors.New("sandbox_mode requires a runner bridge")
+	}
+	b, err := o.bridgeDB.GetBridge(selector)
+	if err != nil {
 		return nil, err
 	}
-	return o.bridgeDB.GetBridge(w.BridgeID)
+	if b == nil && p.RunnerBridge != "" {
+		list, err := o.bridgeDB.ListBridges()
+		if err != nil {
+			return nil, err
+		}
+		for i := range list {
+			if list[i].Name == selector && list[i].Status != "revoked" {
+				if b != nil {
+					return nil, errors.New("ambiguous runner_bridge name")
+				}
+				b = &list[i]
+			}
+		}
+	}
+	if b == nil || b.Status == "revoked" || b.Mode != "runner" || !allowedProject(b, project) {
+		return nil, errors.New("runner_bridge unavailable or project not allowed")
+	}
+	if assigned != "" && assigned != b.ID {
+		return nil, errors.New("runner_bridge conflicts with assigned bridge")
+	}
+	if !b.Capabilities.SupportsExecPolicy {
+		return nil, errors.New("runner_bridge lacks exec_policy capability")
+	}
+	if p.SandboxMode == "bwrap" && !b.Capabilities.SupportsBwrapSandbox {
+		return nil, errors.New("runner_bridge lacks bwrap_sandbox capability")
+	}
+	return b, nil
+}
+
+func (o *Orchestrator) executionBridge(t model.Thread, p *model.ExecutionPolicy) (*model.AgentBridge, error) {
+	if !p.RequiresBridge() {
+		if t.BridgeID == "" {
+			return nil, nil
+		}
+		if t.Role != "worker" || o.bridgeDB == nil {
+			return nil, errServerOwnedTurn
+		}
+		return o.bridgeDB.GetBridge(t.BridgeID)
+	}
+	b, err := o.policyRunner(t.ProjectID, t.BridgeID, p)
+	if err != nil {
+		return nil, err
+	}
+	if t.Role != "worker" && (t.Role != "coordinator" || !b.Capabilities.SupportsCoordinator) {
+		return nil, errors.New("runner_bridge lacks coordinator capability")
+	}
+	return b, nil
+}
+
+func (o *Orchestrator) ThreadBridge(thread string) (*model.AgentBridge, error) {
+	t, err := o.store.GetThread(thread)
+	if err != nil || t == nil {
+		return nil, err
+	}
+	policy, err := o.threadExecutionPolicy(*t)
+	if err != nil {
+		return nil, err
+	}
+	return o.executionBridge(*t, policy)
 }
 func (o *Orchestrator) validThreadEffort(id, driver, name, effort string) bool {
 	b, err := o.ThreadBridge(id)
@@ -109,6 +176,15 @@ func (o *Orchestrator) AssignBridge(thread, id string) (*model.BridgeWorker, err
 		if b == nil || b.Status == "revoked" || !allowedProject(b, t.ProjectID) || !supportsWorkspace(b, *t) {
 			return nil, errors.New("bridge is unavailable for this worker")
 		}
+		p, err := o.threadExecutionPolicy(*t)
+		if err != nil {
+			return nil, err
+		}
+		if p.RequiresBridge() {
+			if _, err = o.policyRunner(t.ProjectID, id, p); err != nil {
+				return nil, err
+			}
+		}
 	}
 	if err = o.bridgeDB.AssignBridge(thread, id); err != nil {
 		return nil, err
@@ -144,9 +220,24 @@ func (o *Orchestrator) RevokeBridge(id string) error {
 			o.endBridgeLocked(bt, errors.New("bridge revoked"))
 		}
 	}
+	for thread, wait := range o.bridgeWaiting {
+		if wait.owner != id {
+			continue
+		}
+		delete(o.bridgeWaiting, thread)
+		o.bridgeNoticeLocked(thread, "Bridge revoked. Turn remains queued.")
+	}
 	o.BridgeUpdated(id)
 	return nil
 }
+
+func (o *Orchestrator) bridgeNoticeLocked(thread, reason string) {
+	n := &model.RuntimeNotice{Reason: reason}
+	if updated, err := o.store.UpdateThread(thread, model.ThreadPatch{RuntimeNotice: &n}); err == nil && updated != nil {
+		o.publishThread(updated)
+	}
+}
+
 func (o *Orchestrator) availableBridgeLocked(bt *bridgeTurn) (*model.AgentBridge, error) {
 	b, err := o.bridgeDB.GetBridge(bt.owner)
 	if err != nil {
@@ -155,7 +246,11 @@ func (o *Orchestrator) availableBridgeLocked(bt *bridgeTurn) (*model.AgentBridge
 	if b == nil || b.Status != "online" || bt.session == nil || o.bridges.Session(bt.owner) != bt.session {
 		return nil, errors.New("offline")
 	}
-	if bt.thread.Role != "worker" || !allowedProject(b, bt.thread.ProjectID) {
+	target, err := o.executionBridge(bt.thread, bt.turn.execPolicy)
+	if err != nil {
+		return nil, err
+	}
+	if target == nil || target.ID != bt.owner || !allowedProject(b, bt.thread.ProjectID) {
 		return nil, errors.New("project not allowed")
 	}
 	if o.driverDisabled(bt.thread.Driver) || !b.Capabilities.Supports(bt.thread.Driver, bt.thread.Model, bt.thread.Effort) || !supportsWorkspace(b, bt.thread) {
@@ -200,7 +295,7 @@ func (o *Orchestrator) resumeBridgeWaitingLocked(bridgeID string) {
 			continue
 		}
 		t, err := o.requireThreadLocked(thread)
-		if errors.Is(err, ErrThreadNotFound) || err == nil && (t.Status == "resolved" || t.BridgeID != bridgeID) {
+		if errors.Is(err, ErrThreadNotFound) || err == nil && (t.Status == "resolved" || t.BridgeID != "" && t.BridgeID != bridgeID) {
 			delete(o.bridgeWaiting, thread)
 			continue
 		}
@@ -217,14 +312,22 @@ func (o *Orchestrator) resumeBridgeWaitingLocked(bridgeID string) {
 		}
 		delete(o.bridgeWaiting, thread)
 		state.paused = false
+		// Stage queues are claimed only after the task scheduler rechecks evidence.
+		if strings.HasPrefix(t.ID, "thr_stage_") {
+			o.wakeTasks()
+			continue
+		}
 		_, err = o.startNextLocked(t, state, nil)
+		if err != nil {
+			o.bridgeNoticeLocked(thread, "Bridge launch refused: "+err.Error())
+		}
 		logTurnError(thread, "resume bridge queue", err)
 		o.pruneLocked(thread, state)
 	}
 }
 
-func (o *Orchestrator) offerBridgeLocked(t *model.Thread, state *threadState, in turnInput, w *model.BridgeWorker) error {
-	if o.standalone || o.detachedStore == nil || t.Role != "worker" {
+func (o *Orchestrator) offerBridgeLocked(t *model.Thread, state *threadState, in turnInput, target *model.AgentBridge, policy *model.ExecutionPolicy) error {
+	if o.standalone || o.detachedStore == nil || target == nil {
 		return errServerOwnedTurn
 	}
 	if err := o.requireThreadRepo(*t); err != nil {
@@ -233,10 +336,13 @@ func (o *Orchestrator) offerBridgeLocked(t *model.Thread, state *threadState, in
 	if err := o.applyTurnOptionsLocked(t, in); err != nil {
 		return err
 	}
-	if len(in.queueIDs) == 0 {
-		if in.preRecorded {
-			return errors.New("bridge requires queued input")
-		}
+	if policy.RequiresBridge() && (!target.Capabilities.Supports(t.Driver, t.Model, t.Effort) || !supportsWorkspace(target, *t)) {
+		return ErrBridgeRuntime
+	}
+	if in.scheduledKind() == model.ScheduledBrief && !in.canReadSVP(t) {
+		return errors.New("scheduled briefing requires an active SVP")
+	}
+	if len(in.queueIDs) == 0 && !in.preRecorded {
 		item, err := o.enqueueLocked(t, in, "queue")
 		if err != nil {
 			return err
@@ -246,11 +352,11 @@ func (o *Orchestrator) offerBridgeLocked(t *model.Thread, state *threadState, in
 	ctx, cancel := context.WithCancel(context.Background())
 	var secret [32]byte
 	rand.Read(secret[:])
-	turn := &activeTurn{project: t.ProjectID, input: in, ctx: ctx, cancel: cancel, done: make(chan struct{}), token: hex.EncodeToString(secret[:])}
+	turn := &activeTurn{project: t.ProjectID, execPolicy: policy, input: in, ctx: ctx, cancel: cancel, done: make(chan struct{}), token: hex.EncodeToString(secret[:])}
 	rand.Read(secret[:16])
-	bt := &bridgeTurn{id: "msg_" + hex.EncodeToString(secret[:16]), owner: w.BridgeID, thread: *t, state: state, turn: turn, advance: make(chan struct{}), calls: make(map[string]context.CancelFunc)}
+	bt := &bridgeTurn{id: "msg_" + hex.EncodeToString(secret[:16]), owner: target.ID, thread: *t, state: state, turn: turn, advance: make(chan struct{}), calls: make(map[string]context.CancelFunc)}
 	if o.bridges != nil {
-		bt.session = o.bridges.Session(w.BridgeID)
+		bt.session = o.bridges.Session(target.ID)
 	}
 	state.active = turn
 	o.trackBridgeLocked(bt)
@@ -371,6 +477,11 @@ func (o *Orchestrator) prepareBridge(bt *bridgeTurn) {
 	if err == nil {
 		intent, snapshot, err = o.turnSnapshot(*project, t, in)
 	}
+	scheduled := in.scheduledKind() == model.ScheduledBrief
+	if scheduled || in.externalReadOnly() {
+		in.attachments = nil
+		t.RemoteSessionID = ""
+	}
 	if err == nil && bt.mode == "runner" {
 		if t.RepoPath == "" {
 			t.RepoPath = project.WorkspacePath
@@ -393,15 +504,18 @@ func (o *Orchestrator) prepareBridge(bt *bridgeTurn) {
 		o.endBridgeLocked(bt, err)
 		return
 	}
-	policy, err := o.executionPolicy(t, in.origin)
-	if err == nil && policy.ConfiguresEnv() && !b.Capabilities.SupportsExecPolicy {
+	policy := bt.turn.execPolicy
+	if policy.ConfiguresEnv() && !b.Capabilities.SupportsExecPolicy {
 		err = errors.New("bridge does not advertise exec_policy support; upgrade the runner before dispatch")
 	}
 	if err != nil {
 		o.endBridgeLocked(bt, err)
 		return
 	}
-	bt.turn.execPolicy = policy
+	if !o.compatibleExecutionPolicy(t, bt.turn, in) {
+		o.endBridgeLocked(bt, errors.New("execution policy changed before offer"))
+		return
+	}
 	bt.job = job
 	bt.initialStatus = initialStatus
 	bt.offered = true
@@ -413,12 +527,35 @@ func (o *Orchestrator) prepareBridge(bt *bridgeTurn) {
 			in.attachments[i].FilePath = "{{attachment:" + a.ID + "}}"
 		}
 	}
+	// An ephemeral CLI home cannot resume sessions from another namespace.
+	// Replay bounded, quoted history just as for a transcript-only fork.
+	if !b.Capabilities.CanResume(t.Driver) {
+		t.RemoteSessionID = ""
+	}
+	if !scheduled && !in.cause.IsExternal() && !in.externalReadOnly() && t.RemoteSessionID == "" && (b.Capabilities.SupportsBwrapSandbox || t.HistoryAfter == model.HistoryFromStart) {
+		rows, err := o.store.ListMessagesSummary(t.ID, 26)
+		if err != nil {
+			o.endBridgeLocked(bt, err)
+			return
+		}
+		history, seen := quotedHistory(t, rows, "")
+		bt.turn.history, bt.turn.historyIDs, bt.turn.outboundSeenSeq = history, seen.ids, seen.outboundSeenSeq
+		in.snapshot = nil
+	}
+	req, err := o.turnRequest(t, bt.turn, in, system, intent, snapshot, t.Role == "coordinator" && o.promptConfig.HeadlessPersona)
+	if err != nil {
+		o.endBridgeLocked(bt, err)
+		return
+	}
 	frame := map[string]any{
 		"type": "turn.offer", "turn_id": bt.id, "thread_id": t.ID, "project_id": t.ProjectID,
-		"role": "worker", "driver": t.Driver, "model": t.Model, "effort": t.Effort, "offer_ttl_ms": offerTTL.Milliseconds(),
-		"prompt": in.prefix + turnPrompt(in), "turn_context": turnContext(in, t, intent, false, snapshot),
-		"system_context_template": system, "remote_session_id": t.RemoteSessionID, "mcp_token": bt.turn.token,
-		"access_mode": t.AccessMode, "pin_runtime": t.PinRuntime, "unrestricted_mode": bt.unrestricted, "external_read_only": in.externalReadOnly(),
+		"role": req.Role, "forward_ask": req.CanForwardAsk, "channel_bound": req.ChannelBound,
+		"svp_read": req.SVP, "svp_scheduled": req.ScheduledBrief, "federation_tools": req.FederationTools,
+		"explain_worker": model.IsExplainWorker(t.ID), "external_read_only": req.ExternalReadOnly,
+		"driver": t.Driver, "model": t.Model, "effort": t.Effort, "offer_ttl_ms": offerTTL.Milliseconds(),
+		"prompt": req.Prompt, "turn_context": req.TurnContext, "system_context_template": req.SystemContext,
+		"remote_session_id": req.RemoteSessionID, "mcp_token": bt.turn.token, "access_mode": t.AccessMode,
+		"pin_runtime": t.PinRuntime, "unrestricted_mode": bt.unrestricted,
 	}
 	if job != nil {
 		frame["workspace"] = job.Workspace
@@ -454,6 +591,7 @@ func (o *Orchestrator) acceptBridgeLocked(bt *bridgeTurn) error {
 		s.Guard = model.StartGuard(p.Timing, bt.id, t.ID, o.guardTime())
 	}
 	s.InitialStatus = bt.initialStatus
+	s.OutboundSeenSeq = bt.turn.outboundSeenSeq
 	if bt.job != nil {
 		s.BridgeWorkspace = &bt.job.Workspace
 		s.BridgeAttachments = bt.job.Attachments
@@ -476,7 +614,7 @@ func (o *Orchestrator) acceptBridgeLocked(bt *bridgeTurn) error {
 	}
 	bt.thread = t
 	bt.renewLocked()
-	o.tokens.Restore(r.Token, mcp.Identity{BridgeID: b.ID, ProjectID: t.ProjectID, ThreadID: t.ID, Role: "worker"})
+	o.tokens.Restore(r.Token, mcp.Identity{BridgeID: b.ID, ProjectID: t.ProjectID, ThreadID: t.ID, Role: t.Role})
 	return nil
 }
 
@@ -489,7 +627,8 @@ func (o *Orchestrator) restoreBridgeLocked(t model.Thread, state *threadState, t
 		return err
 	}
 	s := turn.detached.snapshot
-	if b == nil || b.Status == "revoked" || t.Role != "worker" || o.bridges == nil || bt.mode != b.Mode || bt.mode == "runner" && (s.BridgeWorkspace == nil || s.BridgeWorkspace.Mode != "local") || !allowedProject(b, t.ProjectID) {
+	target, routeErr := o.executionBridge(t, s.ExecPolicy)
+	if routeErr != nil || target == nil || target.ID != bt.owner || b == nil || b.Status == "revoked" || o.bridges == nil || bt.mode != b.Mode || bt.mode == "runner" && (s.BridgeWorkspace == nil || s.BridgeWorkspace.Mode != "local") || !allowedProject(b, t.ProjectID) {
 		o.endBridgeLocked(bt, errMissingExit)
 		return nil
 	}
@@ -546,10 +685,7 @@ func (o *Orchestrator) endBridgeLocked(bt *bridgeTurn, cause error) {
 			}
 			o.bridgeWaiting[t.ID] = wait
 			notice := fmt.Sprintf("Waiting for bridge %s: %v", name, cause)
-			n := &model.RuntimeNotice{Reason: notice}
-			if updated, e := o.store.UpdateThread(t.ID, model.ThreadPatch{RuntimeNotice: &n}); e == nil && updated != nil {
-				o.publishThread(updated)
-			}
+			o.bridgeNoticeLocked(t.ID, notice)
 		}
 		o.releaseReservedTurnLocked(&t, bt.state, turn, false)
 		return

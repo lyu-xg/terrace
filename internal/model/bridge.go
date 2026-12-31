@@ -10,13 +10,16 @@ type BridgePolicy struct {
 	AllowUnrestricted bool     `json:"allow_unrestricted,omitempty"`
 }
 type BridgeDriverCapability struct {
-	Name     string   `json:"name"`
-	Version  string   `json:"version"`
-	LoggedIn bool     `json:"logged_in"`
-	Models   []string `json:"models"`
-	Efforts  []string `json:"efforts"`
+	PersistentSession bool     `json:"persistent_session,omitempty"`
+	Name              string   `json:"name"`
+	Version           string   `json:"version"`
+	LoggedIn          bool     `json:"logged_in"`
+	Models            []string `json:"models"`
+	Efforts           []string `json:"efforts"`
 }
 type BridgeCapabilities struct {
+	SupportsCoordinator    bool                     `json:"coordinator,omitempty"`
+	SupportsBwrapSandbox   bool                     `json:"bwrap_sandbox,omitempty"`
 	SupportsExecPolicy     bool                     `json:"exec_policy,omitempty"`
 	OS                     string                   `json:"os"`
 	Arch                   string                   `json:"arch"`
@@ -24,6 +27,19 @@ type BridgeCapabilities struct {
 	SupportsLocalWorkspace bool                     `json:"supports_local_workspace,omitempty"`
 	SupportsNativeSteer    bool                     `json:"supports_native_steer"`
 	Drivers                []BridgeDriverCapability `json:"drivers"`
+}
+
+// A sandbox must opt in separately for each driver's session store.
+func (c BridgeCapabilities) CanResume(driver string) bool {
+	if !c.SupportsBwrapSandbox {
+		return true
+	}
+	for _, d := range c.Drivers {
+		if d.Name == driver {
+			return d.PersistentSession
+		}
+	}
+	return false
 }
 
 func (c BridgeCapabilities) Supports(driver, modelName, effort string) bool {

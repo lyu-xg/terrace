@@ -172,7 +172,7 @@ func (d agyDriver) runACP(ctx context.Context, req model.TurnRequest, bridge mcp
 	go func() {
 		defer close(exited)
 		defer eof()
-		result, runErr = runCLI(procCtx, cmd, req.StartProcessGroup, func(cmd *exec.Cmd) {
+		result, runErr = runTurnCLI(procCtx, cmd, req, func(cmd *exec.Cmd) {
 			_ = input.Close()
 			if req.OnProcess != nil {
 				req.OnProcess(cmd)

@@ -4,17 +4,21 @@ import (
 	"bufio"
 	"bytes"
 	"context"
+	"debug/elf"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
 	"os"
 	"os/exec"
+	"path/filepath"
 	"strings"
 	"syscall"
 	"time"
 
 	"golang.org/x/sys/unix"
+
+	"github.com/lyu-xg/terrace/internal/model"
 )
 
 const (
@@ -298,4 +302,95 @@ func diagnosticText(stderr string) string {
 		return string(chars[len(chars)-1500:])
 	}
 	return stderr
+}
+
+// Keep the installation tree intact for wrappers, relative symlinks and
+// interpreters. Only system and operator binds participate in CLI lookup.
+func mappedCLIPath(mounts []model.SandboxMount, path string) (string, bool) {
+	best, mapped := -1, ""
+	for _, m := range mounts {
+		rel, err := filepath.Rel(m.Source, path)
+		if err == nil && filepath.IsLocal(rel) && len(m.Source) >= best {
+			mapped, best = filepath.Join(m.Target, rel), len(m.Source)
+		}
+	}
+	if best >= 0 {
+		return mapped, true
+	}
+	for _, m := range mounts {
+		if rel, err := filepath.Rel(m.Target, path); err == nil && filepath.IsLocal(rel) {
+			return path, true
+		}
+	}
+	return path, false
+}
+
+func sandboxCLI(mounts []model.SandboxMount, bin string) (string, []string, error) {
+	if mapped, ok := mappedCLIPath(mounts, bin); ok {
+		return mapped, nil, nil
+	}
+	real, err := filepath.EvalSymlinks(bin)
+	if err != nil {
+		return "", nil, err
+	}
+	if mapped, ok := mappedCLIPath(mounts, real); ok {
+		return mapped, nil, nil
+	}
+	// A single file cannot carry a script's installation or a dynamic loader.
+	invalid := errors.New("mount the CLI installation with --sandbox-ro-bind or use a standalone static executable")
+	file, err := elf.Open(real)
+	if err != nil {
+		return "", nil, invalid
+	}
+	defer file.Close()
+	if file.Type != elf.ET_EXEC && file.Type != elf.ET_DYN {
+		return "", nil, invalid
+	}
+	for _, prog := range file.Progs {
+		if prog.Type == elf.PT_INTERP {
+			return "", nil, invalid
+		}
+	}
+	target := "/run/terrace-turn/bin/" + filepath.Base(bin)
+	return target, []string{"--ro-bind", real, target}, nil
+}
+
+// runTurnCLI preserves the original pipes and process-group lifetime. The
+// supervisor receives its sandbox arguments privately from the runner.
+func runTurnCLI(ctx context.Context, cmd *exec.Cmd, req model.TurnRequest, onProcess func(*exec.Cmd), onExit func(), terminal *cliTerminal, consume func(object)) (processResult, error) {
+	if s := req.Sandbox; s != nil {
+		if cmd.Err != nil {
+			return processResult{}, cmd.Err
+		}
+		if !filepath.IsAbs(cmd.Path) || !filepath.IsAbs(s.Binary) || !filepath.IsAbs(cmd.Dir) {
+			return processResult{}, errors.New("sandbox requires absolute paths")
+		}
+		args := append([]string{s.Binary}, s.Args...)
+		bin, extra, err := sandboxCLI(s.CLIMounts, cmd.Path)
+		if err != nil {
+			return processResult{}, err
+		}
+		args = append(args, extra...)
+		args = append(args, "--chdir", cmd.Dir, "--", bin)
+		cmd.Args = append(args, cmd.Args[1:]...)
+		cmd.Path = s.Binary
+		env := cmd.Env[:0]
+		for _, entry := range cmd.Env {
+			key, _, _ := strings.Cut(entry, "=")
+			switch key {
+			case "PATH":
+				paths := filepath.SplitList(strings.TrimPrefix(entry, "PATH="))
+				for i, path := range paths {
+					paths[i], _ = mappedCLIPath(s.CLIMounts, path)
+				}
+				entry = "PATH=" + strings.Join(paths, string(os.PathListSeparator))
+			case "HOME", "PWD", "TMPDIR", "XDG_CONFIG_HOME", "XDG_DATA_HOME", "XDG_CACHE_HOME", "XDG_STATE_HOME", "XDG_RUNTIME_DIR", "CODEX_HOME", "CLAUDE_CONFIG_DIR", "PI_CODING_AGENT_DIR":
+				continue
+			}
+			env = append(env, entry)
+		}
+		cmd.Env = append(env, "HOME="+s.Home, "TMPDIR=/tmp", "PWD="+cmd.Dir)
+		cmd.Dir = "/"
+	}
+	return runCLI(ctx, cmd, req.StartProcessGroup, onProcess, onExit, terminal, consume)
 }

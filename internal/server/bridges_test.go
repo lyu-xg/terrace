@@ -83,3 +83,26 @@ func TestBridgeAdminHTTP(t *testing.T) {
 	eq(t, b.Status, "revoked")
 	eq(t, b.Policy.MaxTurns, 2)
 }
+
+func TestCreateWorkerWithProjectRunner(t *testing.T) {
+	f := setup(t, func(cfg *config.Config) { cfg.ClaudeBin = "/missing/claude" }, "")
+	must(t, f.store.CreateBridgePairing("runner", model.BridgePairing{Name: "Device", AllowedMode: "runner"}))
+	id, err := f.store.RedeemBridgePairing("runner", "runner", "device-key")
+	must(t, err)
+	_, err = f.store.ConnectBridge(id, "test", model.BridgeCapabilities{SupportsExecPolicy: true, SupportsLocalWorkspace: true, Drivers: []model.BridgeDriverCapability{{Name: "claude", LoggedIn: true, Models: []string{"remote"}, Efforts: []string{"custom"}}}})
+	must(t, err)
+	p, _, err := f.store.CreateProject(model.Project{Name: "Remote", WorkspacePath: t.TempDir(), ExecPolicy: &model.ExecutionPolicy{RunnerBridge: id}})
+	must(t, err)
+	path := "/api/projects/" + p.ID + "/threads"
+	body := response{"title": "Remote", "driver": "claude", "model": "remote", "effort": "custom", "auto_start": false}
+	w := decodeResponse[reviewThreadResult](t, f.request("POST", path, body, 200)).Thread
+	eq(t, w.BridgeID, "")
+	eq(t, w.WorkspaceMode, "shared")
+	eq(t, w.Effort, "custom")
+	for key, value := range map[string]string{"driver": "codex", "model": "unsupported", "effort": "invalid"} {
+		prev := body[key]
+		body[key] = value
+		f.request("POST", path, body, 400)
+		body[key] = prev
+	}
+}

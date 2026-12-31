@@ -409,7 +409,8 @@ const unseenOutbound = ` WHERE m.thread_id=t.id AND m.role='channel_outbound' AN
 
 func (d *Database) ListUnseenChannelOutbound(threadID, beforeMsgID, historyAfterID string, limit int) (model.ChannelOutboundWindow, error) {
 	const scope = `WITH t AS (SELECT id,outbound_seen_seq,?3 AS history_after FROM threads WHERE id=?1) `
-	const before = unseenOutbound + ` AND m.rowid<(SELECT rowid FROM messages WHERE thread_id=?1 AND id=?2)`
+	// A bridge offer is prepared before its assistant row is committed.
+	const before = unseenOutbound + ` AND (?2='' OR m.rowid<(SELECT rowid FROM messages WHERE thread_id=?1 AND id=?2))`
 	return transaction(d.roConn, func(tx *sql.Tx) (model.ChannelOutboundWindow, error) {
 		var w model.ChannelOutboundWindow
 		err := tx.QueryRow(scope+`SELECT outbound_seen_seq,(SELECT count(*) FROM messages m`+before+`) FROM t`,

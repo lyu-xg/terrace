@@ -106,15 +106,32 @@ func (s *connection) checkout(parent context.Context, t *localTurn) (model.TurnR
 	}
 	root, dir = canonical, real
 	t.root, t.dir = root, dir
+	if s.Sandbox == "bwrap" {
+		t.root = t.dir
+		root, dir = sandboxWork, sandboxWork
+	}
+	if f.Role == "" {
+		f.Role = "worker"
+	}
 	replacements := []string{"{{workspace}}", root, "{{workdir}}", dir}
-	req = model.TurnRequest{ExecPolicy: f.ExecPolicy, ProjectID: f.Project, ThreadID: f.Thread, Role: "worker", Workdir: dir, Model: f.Model, Effort: f.Effort, Prompt: f.Prompt, TurnContext: f.Context,
+	req = model.TurnRequest{ExecPolicy: f.ExecPolicy, ProjectID: f.Project, ThreadID: f.Thread, Role: f.Role, Workdir: dir, BridgeRunner: true,
+		ChannelBound: f.ChannelBound, CanForwardAsk: f.ForwardAsk, SVP: f.SVPRead, ScheduledBrief: f.SVPScheduled, FederationTools: f.FederationTools, PinRuntime: f.PinRuntime, Model: f.Model, Effort: f.Effort, Prompt: f.Prompt, TurnContext: f.Context,
 		SystemContext: f.System, RemoteSessionID: f.Session, MCPToken: f.MCP,
 		ReadOnly: f.AccessMode == model.AccessReadOnly, ExternalReadOnly: f.ExternalReadOnly,
 		UnrestrictedMode: f.Unrestricted && !f.ExecPolicy.RestrictsExecution() && !f.ExternalReadOnly && f.AccessMode != model.AccessReadOnly, CtxDir: filepath.Join(s.Dir, "contexts", f.Thread)}
+	if s.Sandbox == "bwrap" && (!s.caps.SupportsBwrapSandbox || !s.caps.CanResume(f.Driver)) {
+		req.RemoteSessionID = ""
+	}
+	if f.SVPScheduled {
+		req.Scheduled = model.ScheduledBrief
+	}
 	for _, a := range f.Attachments {
 		file, err := s.download(ctx, f.TurnID, a)
 		if err != nil {
 			return req, err
+		}
+		if s.Sandbox == "bwrap" {
+			file.FilePath = filepath.Join(sandboxAttachments, a.ID)
 		}
 		req.Attachments = append(req.Attachments, file)
 		replacements = append(replacements, "{{attachment:"+a.ID+"}}", file.FilePath)

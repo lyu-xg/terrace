@@ -75,3 +75,19 @@ func TestRunnerAttachmentCanceledDuringRead(t *testing.T) {
 		}
 	})
 }
+
+func TestRunnerOfferPermissions(t *testing.T) {
+	s, _, turn := localFixture(t)
+	turn.offer.Attachments = nil
+	req, err := s.checkout(t.Context(), turn)
+	if err != nil || req.Role != "worker" {
+		t.Fatalf("legacy role: %v", err)
+	}
+	f := &turn.offer
+	f.Role = "coordinator"
+	f.ChannelBound, f.ForwardAsk, f.SVPRead, f.FederationTools, f.PinRuntime = true, true, true, true, true
+	req, err = s.checkout(t.Context(), turn)
+	if err != nil || req.Role != "coordinator" || !req.ChannelBound || !req.CanForwardAsk || !req.SVP || !req.FederationTools || !req.PinRuntime || !req.BridgeRunner {
+		t.Fatalf("lost permissions: %v", err)
+	}
+}

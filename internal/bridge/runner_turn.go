@@ -155,6 +155,9 @@ func (s *connection) start(t *localTurn, req model.TurnRequest) error {
 	if err != nil {
 		return err
 	}
+	if err = s.configureSandbox(t, &req); err != nil {
+		return err
+	}
 	_, err = s.manager.Start(t.files, t.offer.Driver, req)
 	t.started = err == nil
 	return err
@@ -318,7 +321,7 @@ func (c *client) localHub(t *localTurn, conn net.Conn) {
 	// leave the delimiter unread when the closing brace ends a refill.
 	line, err := bufio.NewReader(io.LimitReader(conn, MaxFrame)).ReadBytes('\n')
 	var f Frame
-	if err != nil || json.Unmarshal(line, &f) != nil || f.Token != t.offer.MCP || f.Tool == "" {
+	if err != nil || json.Unmarshal(line, &f) != nil || f.Token != t.offer.MCP || f.Tool == "" && !f.ListWorkerDrivers {
 		return
 	}
 	seq, err := spoolSequence(t.files.SpoolPath())
@@ -378,7 +381,7 @@ func (s *connection) relay(call localCall) error {
 		return nil
 	}
 	s.pending[f.CallID] = call
-	frame := message{"type": "mcp.call", "turn_id": call.turn.offer.TurnID, "call_id": f.CallID, "spool_seq": f.SpoolSeq, "tool": f.Tool, "args": f.Args, "token": f.Token}
+	frame := message{"type": "mcp.call", "turn_id": call.turn.offer.TurnID, "call_id": f.CallID, "spool_seq": f.SpoolSeq, "tool": f.Tool, "args": f.Args, "token": f.Token, "list_worker_drivers": f.ListWorkerDrivers, "local_only": f.LocalOnly}
 	if f.EvidenceUploadID != "" {
 		frame["evidence_upload_id"] = f.EvidenceUploadID
 	}

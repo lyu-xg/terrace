@@ -42,9 +42,12 @@ func (d *Database) CreateDetachedMessage(message model.Message, record model.Det
 	created, err := transaction(d.conn, func(tx *sql.Tx) (messages, error) {
 		var result messages
 		if record.BridgeID != "" {
-			if err := requireChanged(tx.Exec(`UPDATE threads SET runtime_notice='' WHERE id=? AND role='worker'
-				AND EXISTS(SELECT 1 FROM bridge_workers w JOIN agent_bridges b ON b.id=w.bridge_id
-				WHERE w.thread_id=threads.id AND w.bridge_id=? AND b.status='online')`, message.ThreadID, record.BridgeID)); err != nil {
+			if err := requireChanged(tx.Exec(`UPDATE threads SET runtime_notice='' WHERE id=?1
+       AND EXISTS(SELECT 1 FROM agent_bridges WHERE id=?2 AND status='online')
+       AND ((role='worker' AND EXISTS(SELECT 1 FROM bridge_workers WHERE thread_id=?1 AND bridge_id=?2))
+         OR (role IN ('worker','coordinator') AND NOT EXISTS(SELECT 1 FROM bridge_workers WHERE thread_id=?1)
+             AND EXISTS(SELECT 1 FROM agent_bridges b WHERE b.id=?2 AND b.mode='runner'
+                 AND json_extract(nullif(?3,''),'$.exec_policy.runner_bridge') IN (b.id,b.name))))`, message.ThreadID, record.BridgeID, record.State)); err != nil {
 				return result, err
 			}
 		}
@@ -70,6 +73,15 @@ func (d *Database) CreateDetachedMessage(message model.Message, record model.Det
 				if err := markNewInputRead(tx, result.input); err != nil {
 					return messages{}, err
 				}
+			}
+		}
+		// The accepting runner owns delivery from the same commit as the
+		// queue claim. A restart must not replay an already dispatched approval.
+		if record.BridgeID != "" && input != nil {
+			if _, err := tx.Exec(`UPDATE thread_requests SET resolution_summary='Approval delivery started'
+ WHERE thread_id=? AND id=json_extract(nullif(?,''),'$.RequestID') AND status='answering'
+ AND resolution_summary LIKE ? AND json_extract(nullif(?,''),'$.ApprovalReply')=1`, message.ThreadID, record.State, approvalReplyRecorded+"%", record.State); err != nil {
+				return messages{}, err
 			}
 		}
 		result.assistant, err = createMessage(tx, message, nil)

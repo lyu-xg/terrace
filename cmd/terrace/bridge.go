@@ -56,6 +56,10 @@ func runBridge(args []string) error {
 		local.flags(f, action == "run")
 		f.BoolVar(&isolated, "isolated-cli-home", false, "use the private cli-home")
 		if action == "run" {
+			f.StringVar(&opts.Sandbox, "sandbox", os.Getenv("TERRACE_BRIDGE_SANDBOX"), "per-turn sandbox (bwrap)")
+			f.StringVar(&opts.BwrapBin, "bwrap-bin", "bwrap", "bubblewrap executable")
+			f.Func("sandbox-ro-bind", "read-only src[:dst] mount (repeatable)", func(v string) error { opts.SandboxRO = append(opts.SandboxRO, v); return nil })
+			f.Func("sandbox-rw-bind", "writable src[:dst] mount (repeatable)", func(v string) error { opts.SandboxRW = append(opts.SandboxRW, v); return nil })
 			f.IntVar(&opts.MaxTurns, "max-turns", 1, "maximum concurrent turns")
 			f.BoolVar(&opts.AllowUnrestricted, "allow-unrestricted", false, "allow unrestricted worker turns")
 		}

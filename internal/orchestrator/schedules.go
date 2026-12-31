@@ -146,6 +146,9 @@ func (o *Orchestrator) runSchedule(s model.Schedule, now time.Time, manual bool)
 		}
 		if errors.Is(err, ErrGuardPaused) {
 			problem = "Summary paused by guardrail"
+		} else if errors.Is(err, errHeartbeatBridge) {
+			r.State, r.Error = "blocked", errHeartbeatBridge.Error()
+			return r, o.finishSchedule(*r, r.State, "", r.Error)
 		} else if errors.Is(err, ErrDriverUnavailable) {
 			r.State, r.Error = "blocked", "Summary runtime unavailable"
 			return r, o.finishSchedule(*r, r.State, "", r.Error)
@@ -271,6 +274,8 @@ func (o *Orchestrator) heartbeatRuntime(s model.Schedule) error {
 	return nil
 }
 
+var errHeartbeatBridge = errors.New("heartbeat summaries require a local runtime and are blocked by runner_bridge")
+
 func (o *Orchestrator) startHeartbeat(s model.Schedule, r model.ScheduleRun) error {
 	if !r.Cause.ScheduledRoot() {
 		return model.ErrScheduleInvalid
@@ -279,6 +284,12 @@ func (o *Orchestrator) startHeartbeat(s model.Schedule, r model.ScheduleRun) err
 		if e.Kind == "guardrail.tripped" {
 			return ErrGuardPaused
 		}
+	}
+	// The heartbeat protocol has no MCP token, workspace or bridge receipt.
+	if policy, err := o.threadExecutionPolicy(model.Thread{ProjectID: s.ProjectID, ID: "thr_heartbeat_" + s.ID}); err != nil {
+		return err
+	} else if policy.RequiresBridge() {
+		return errHeartbeatBridge
 	}
 	if err := o.heartbeatRuntime(s); err != nil {
 		return err
@@ -325,6 +336,13 @@ func (o *Orchestrator) startHeartbeat(s model.Schedule, r model.ScheduleRun) err
 	if err = o.guardPolicyLocked(s.ProjectID, id, s.Driver, false); err != nil {
 		return err
 	}
+	policy, err := o.threadExecutionPolicy(*t)
+	if err != nil {
+		return err
+	}
+	if policy.RequiresBridge() {
+		return errHeartbeatBridge
+	}
 	st.paused = false
 	if o.launchDetached {
 		return o.startDetachedLocked(t, st, input)
@@ -355,6 +373,9 @@ func (o *Orchestrator) invokeHeartbeat(t model.Thread, turn *activeTurn, stream 
 	}
 	policy, err := o.threadExecutionPolicy(t)
 	if err != nil {
+		return err
+	}
+	if err := policy.ValidateLocalExecution(); err != nil {
 		return err
 	}
 	req := model.TurnRequest{

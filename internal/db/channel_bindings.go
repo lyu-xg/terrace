@@ -200,7 +200,9 @@ func (d *Database) PatchChannelBinding(project, id string, patch model.ChannelBi
 			}
 		}
 		if patch.Disable {
-			_, err = tx.Exec("UPDATE channel_bindings SET thread_id=NULL,disabled_at=?,updated_at=? WHERE id=?", now(), now(), id)
+			// A Coordinator may have no inbound or outbound receipts yet.
+			// Keep its isolation link until the thread itself is deleted.
+			_, err = tx.Exec("UPDATE channel_bindings SET thread_id=CASE WHEN ? THEN thread_id END,disabled_at=?,updated_at=? WHERE id=?", b.ExecPolicy.RequiresBridge(), now(), now(), id)
 			return true, err
 		}
 		if patch.Topic != nil {

@@ -335,7 +335,7 @@ func (o *Orchestrator) dispatchTask(ctx context.Context, t Task, s pipelineSpec,
 		if review {
 			rt, access, base = s.Reviewer, model.AccessReadOnly, t.HeadSHA
 		}
-		w, err = o.prepareWorker(p, repo, "thr_", t.Title, prompt, "worktree", rt.Driver, &rt.Model, t.OwnerThreadID, WorkerPlacement{AccessMode: access, Effort: rt.Effort, EffortSet: true, PinRuntime: true, BaseSHA: base}, false)
+		w, err = o.prepareWorker(p, repo, "thr_", t.Title, prompt, "worktree", rt.Driver, &rt.Model, t.OwnerThreadID, WorkerPlacement{pipelineStage: true, AccessMode: access, Effort: rt.Effort, EffortSet: true, PinRuntime: true, BaseSHA: base}, false)
 		if err != nil {
 			return err
 		}
@@ -386,7 +386,7 @@ func (o *Orchestrator) dispatchTask(ctx context.Context, t Task, s pipelineSpec,
 				if err != nil {
 					return err
 				}
-				if err := prep.PrepareWorktree(repo.Path, w.Workdir, w.BranchName, p.WorktreeCopyPaths, p.WorktreeSetupCmd, policy); err != nil {
+				if err := prepareHostWorktree(prep, repo.Path, w.Workdir, w.BranchName, p.WorktreeCopyPaths, p.WorktreeSetupCmd, policy); err != nil {
 					return err
 				}
 			}
@@ -469,6 +469,9 @@ func (o *Orchestrator) launchTask(ctx context.Context, t Task, s pipelineSpec, a
 	}
 	state := o.stateLocked(w.ID)
 	if state.settling != nil {
+		return errTaskDeferred
+	}
+	if _, waiting := o.bridgeWaiting[w.ID]; waiting {
 		return errTaskDeferred
 	}
 	if state.active != nil || state.paused || state.deleting || ctx.Err() != nil {

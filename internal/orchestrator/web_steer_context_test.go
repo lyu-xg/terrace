@@ -154,7 +154,7 @@ func TestWebSteerUsesActiveTurnAfterWait(t *testing.T) {
 					t.Fatalf("stale cause after wait: %+v", current)
 				}
 				if replacement {
-					sendFromCoordinator(t, o, desk, map[string]any{"text": "Correction handled"})
+					sendFromCoordinator(t, o, desk, map[string]any{"text": "Correction handled", "inherit_reply": true})
 				}
 				web.finish <- "Internal notes"
 				waitIdle(t, o, desk.ID)

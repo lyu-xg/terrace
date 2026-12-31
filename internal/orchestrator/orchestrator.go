@@ -589,18 +589,16 @@ func (o *Orchestrator) startLocked(thread *model.Thread, state *threadState, inp
 			input.cause, input.origin = request.Cause, request.ChannelOrigin.Inherit()
 		}
 	}
-	if thread.BridgeID != "" {
-		if thread.Role != "worker" || o.bridgeDB == nil {
-			return errServerOwnedTurn
-		}
-		w, err := o.bridgeDB.GetBridgeWorker(thread.ID)
+	policy, err := o.executionPolicy(*thread, input.origin)
+	if err != nil {
+		return err
+	}
+	if policy.RequiresBridge() || thread.BridgeID != "" {
+		target, err := o.executionBridge(*thread, policy)
 		if err != nil {
 			return err
 		}
-		if w == nil || w.BridgeID != thread.BridgeID {
-			return errServerOwnedTurn
-		}
-		return o.offerBridgeLocked(thread, state, input, w)
+		return o.offerBridgeLocked(thread, state, input, target, policy)
 	}
 	if o.launchDetached {
 		return o.startDetachedLocked(thread, state, input)

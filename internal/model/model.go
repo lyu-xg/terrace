@@ -605,8 +605,27 @@ type DriverEvent struct {
 	Data map[string]any // payload fields matching Terrace's driver event protocol
 }
 
+// SandboxMount maps a system or operator-supplied CLI installation into a turn.
+type SandboxMount struct {
+	Source, Target string
+}
+
+// CommandSandbox describes a runner-owned process wrapper.
+type CommandSandbox struct {
+	CLIMounts         []SandboxMount
+	PersistentSession bool
+	// AttachmentDir is used only for supervisor-side inline image encoding.
+	AttachmentDir string
+	Binary        string
+	Args          []string
+	Home          string
+}
+
 // TurnRequest holds everything an AgentDriver needs to run one turn.
 type TurnRequest struct {
+	// Only the trusted runner sets these on the private supervisor launch.
+	BridgeRunner     bool             `json:",omitempty"`
+	Sandbox          *CommandSandbox  `json:",omitempty"`
 	ExecPolicy       *ExecutionPolicy `json:"exec_policy,omitempty"`
 	ChatWebSearch    bool             `json:",omitempty"`
 	Compact          bool

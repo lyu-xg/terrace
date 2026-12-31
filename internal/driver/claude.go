@@ -158,7 +158,7 @@ func (d *claudeDriver) RunTurn(ctx context.Context, req model.TurnRequest, emit 
 	}
 	cmd.Dir, cmd.Stdin = req.Workdir, input
 	var initialWrite <-chan error
-	result, runErr := runCLI(runCtx, cmd, req.StartProcessGroup, func(cmd *exec.Cmd) {
+	result, runErr := runTurnCLI(runCtx, cmd, req, func(cmd *exec.Cmd) {
 		_ = input.Close()
 		initialWrite = rpc.start(initialFrame)
 		if req.OnProcess != nil {

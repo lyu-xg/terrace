@@ -15,10 +15,31 @@ import (
 // ExecutionPolicy narrows a workspace turn. EnvSet is stored as plain text
 // and must only contain non-secret configuration.
 type ExecutionPolicy struct {
+	RunnerBridge string            `json:"runner_bridge,omitempty"`
+	SandboxMode  string            `json:"sandbox_mode,omitempty"`
 	EnvMode      string            `json:"env_mode,omitempty"`
 	EnvAllowlist []string          `json:"env_allowlist,omitempty"`
 	EnvSet       map[string]string `json:"env_set,omitempty"`
 	Unrestricted *bool             `json:"unrestricted,omitempty"`
+}
+
+var runnerSelector = regexp.MustCompile(`^[A-Za-z0-9._:-]{1,128}$`)
+
+// An invalid selector keeps a conflict sticky across subsequent merges and serialization.
+const conflictingBridge = "!conflict"
+
+func (p *ExecutionPolicy) RequiresBridge() bool {
+	return p != nil && (p.RunnerBridge != "" || p.SandboxMode != "")
+}
+
+func (p *ExecutionPolicy) ValidateLocalExecution() error {
+	if err := p.Validate(); err != nil {
+		return err
+	}
+	if p.RequiresBridge() {
+		return errors.New("exec_policy requires a runner bridge; local execution forbidden")
+	}
+	return nil
 }
 
 var envName = regexp.MustCompile(`^[A-Za-z_][A-Za-z0-9_]{0,127}$`)
@@ -43,6 +64,15 @@ func safeEnvName(name string) bool {
 func (p *ExecutionPolicy) Validate() error {
 	if p == nil {
 		return nil
+	}
+	if p.RunnerBridge == conflictingBridge {
+		return errors.New("conflicting exec_policy runner_bridge requirements")
+	}
+	if p.RunnerBridge != "" && !runnerSelector.MatchString(p.RunnerBridge) {
+		return errors.New("invalid exec_policy runner_bridge")
+	}
+	if p.SandboxMode != "" && p.SandboxMode != "bwrap" {
+		return errors.New("invalid exec_policy sandbox_mode")
 	}
 	if p.EnvMode != "" && p.EnvMode != "allowlist" {
 		return errors.New("invalid exec_policy env_mode")
@@ -100,7 +130,7 @@ func (p *ExecutionPolicy) Normalize() (*ExecutionPolicy, error) {
 	if err := p.Validate(); err != nil {
 		return nil, err
 	}
-	if p == nil || p.EnvMode == "" && len(p.EnvAllowlist) == 0 && len(p.EnvSet) == 0 && p.Unrestricted == nil {
+	if p == nil || p.EnvMode == "" && len(p.EnvAllowlist) == 0 && len(p.EnvSet) == 0 && p.Unrestricted == nil && !p.RequiresBridge() {
 		return nil, nil
 	}
 	q := *p
@@ -130,6 +160,16 @@ func MergeExecutionPolicy(project, binding *ExecutionPolicy) *ExecutionPolicy {
 		if p == nil {
 			continue
 		}
+		if p.RunnerBridge != "" {
+			if out.RunnerBridge != "" && out.RunnerBridge != p.RunnerBridge {
+				out.RunnerBridge = conflictingBridge
+			} else {
+				out.RunnerBridge = p.RunnerBridge
+			}
+		}
+		if p.SandboxMode != "" {
+			out.SandboxMode = p.SandboxMode
+		}
 		if p.Unrestricted != nil && !out.RestrictsExecution() {
 			out.Unrestricted = new(*p.Unrestricted)
 		}
@@ -150,7 +190,7 @@ func MergeExecutionPolicy(project, binding *ExecutionPolicy) *ExecutionPolicy {
 			maps.Copy(out.EnvSet, p.EnvSet)
 		}
 	}
-	if !out.ConfiguresEnv() && out.Unrestricted == nil {
+	if !out.RequiresBridge() && !out.ConfiguresEnv() && out.Unrestricted == nil {
 		return nil
 	}
 	if len(out.EnvAllowlist) == 0 {

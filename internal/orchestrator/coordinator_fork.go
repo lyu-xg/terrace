@@ -41,6 +41,10 @@ func (o *Orchestrator) nativeFork(ctx context.Context, source model.Thread, head
 	if o.drivers == nil {
 		return nil
 	}
+	policy, err := o.threadExecutionPolicy(source)
+	if err != nil || policy.RequiresBridge() {
+		return nil
+	}
 	driver, err := o.drivers(source.Driver)
 	forker, ok := driver.(sessionForker)
 	if err != nil || !ok {
@@ -48,10 +52,6 @@ func (o *Orchestrator) nativeFork(ctx context.Context, source model.Thread, head
 	}
 	ctx, cancel := context.WithTimeout(ctx, 5*time.Second)
 	defer cancel()
-	policy, err := o.threadExecutionPolicy(source)
-	if err != nil {
-		return nil
-	}
 	id, err := forker.ForkSession(ctx, source.RemoteSessionID, source.Workdir, policy)
 	id = strings.TrimSpace(id)
 	if err != nil || ctx.Err() != nil || id == "" || id == source.RemoteSessionID {
@@ -67,8 +67,23 @@ func (o *Orchestrator) ForkCoordinator(ctx context.Context, id, title, upTo stri
 	if err != nil {
 		return nil, 0, err
 	}
+	// A fork has no channel binding. Never copy a restricted transcript
+	// into a peer that would lose its delivery's placement requirements.
+	policy, err := o.threadExecutionPolicy(*source)
+	if err != nil {
+		return nil, 0, err
+	}
+	if policy.RequiresBridge() {
+		project, err := o.availableProjectLocked(source.ProjectID)
+		if err != nil {
+			return nil, 0, err
+		}
+		if !project.ExecPolicy.RequiresBridge() || policy.RunnerBridge != project.ExecPolicy.RunnerBridge || policy.SandboxMode != project.ExecPolicy.SandboxMode {
+			return nil, 0, ErrInvalidForkSource
+		}
+	}
 	var native *model.ForkSession
-	if o.canForkNativeLocked(source) {
+	if !policy.RequiresBridge() && o.canForkNativeLocked(source) {
 		head, settled, err := o.store.CoordinatorForkHead(id)
 		if err != nil {
 			return nil, 0, err
@@ -83,6 +98,9 @@ func (o *Orchestrator) ForkCoordinator(ctx context.Context, id, title, upTo stri
 			source, err = o.forkSourceLocked(id)
 			if err != nil {
 				return nil, 0, err
+			}
+			if current, e := o.threadExecutionPolicy(*source); e != nil || current.RequiresBridge() {
+				return nil, 0, ErrInvalidForkSource
 			}
 			if !o.canForkNativeLocked(source) || source.RemoteSessionID != before.RemoteSessionID || source.UpdatedAt != before.UpdatedAt {
 				native = nil

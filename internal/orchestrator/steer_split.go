@@ -153,6 +153,8 @@ func (o *Orchestrator) applySteerSplitLocked(thread model.Thread, turn *activeTu
 		turn.steeredMessageIDs = turn.pendingMessageIDs(split, input.ChannelOrigin)
 		// The assistant row carries only the destination. The active input
 		// must retain its source so the new segment can reply automatically.
+		// A human steer can also replace an internal decision turn.
+		turn.input.senderRole = input.Role
 		turn.input.origin, turn.input.cause = input.ChannelOrigin, live.Cause
 		turn.noReply, turn.channelSent = false, false
 	}

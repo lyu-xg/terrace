@@ -100,7 +100,7 @@ func TestChannelPeerReturn(t *testing.T) {
 		t.Fatal(reply.request)
 	}
 	outItems(t, d, 0)
-	sendFromCoordinator(t, o, a, map[string]any{"text": "It ships version 2."})
+	sendFromCoordinator(t, o, a, map[string]any{"text": "It ships version 2.", "inherit_reply": true})
 	reply.finish <- "Internal follow-up"
 	waitIdle(t, o, a.ID)
 	item := outItems(t, d, 1)[0]
@@ -389,7 +389,7 @@ func TestChannelApprovalAndReadBoundary(t *testing.T) {
 		t.Fatal(err)
 	}
 	decision := receive(t, driver.runs)
-	sendFromCoordinator(t, o, c, map[string]any{"text": "Decision processed"})
+	sendFromCoordinator(t, o, c, map[string]any{"text": "Decision processed", "inherit_reply": true})
 	decision.finish <- "Internal approval details"
 	later := receive(t, driver.runs)
 	quietChannel(t, o, c)
@@ -443,6 +443,7 @@ func TestChannelOutcomeMatrix(t *testing.T) {
 			{"empty", "", "", "", false, false},
 			{"quiet", "", "silent", "", true, false},
 			{"error", "turn_failed", "", "", true, true},
+			{"explicit failure", "", "", "", false, true},
 			{"steer", "reply", "completed", "steer", false, false},
 			{"empty steer", "", "", "steer", false, false},
 			{"quiet steer", "", "silent", "steer", true, false},
@@ -452,7 +453,10 @@ func TestChannelOutcomeMatrix(t *testing.T) {
 		} {
 			t.Run(mode+"/"+tc.name, func(t *testing.T) {
 				o, d, driver, c, _, _ := peerFixture(t)
-				bindTestChannel(t, o, c, "queue")
+				binding := bindTestChannel(t, o, c, "queue")
+				if tc.name == "explicit failure" {
+					enableExplicit(t, o, binding)
+				}
 				if mode == "in-process" {
 					channelSend(t, o, c, "original")
 					run := receive(t, driver.runs)
@@ -506,6 +510,14 @@ func TestChannelOutcomeMatrix(t *testing.T) {
 					t.Fatal(msgs, err)
 				}
 				meta := msgs[0].ChannelOrigin.Outbound
+				if tc.name == "explicit failure" {
+					alerts, err := d.ListChannelOpsAlerts(c.ProjectID, true)
+					if err != nil || len(alerts) != 1 || alerts[0].Kind != "turn_failed" || meta.SilentReason != "explicit" {
+						t.Fatal(alerts, err, meta)
+					}
+					outItems(t, d, 0)
+					return
+				}
 				if tc.kind == "" {
 					reason := "empty"
 					if tc.reason != "" {
@@ -565,7 +577,7 @@ func TestChannelHandoff(t *testing.T) {
 	answer := receive(t, driver.runs)
 	answer.finish <- "Draft is private"
 	final := receive(t, driver.runs)
-	sendFromCoordinator(t, o, c, map[string]any{"text": "I kept the draft private."})
+	sendFromCoordinator(t, o, c, map[string]any{"text": "I kept the draft private.", "inherit_reply": true})
 	final.finish <- "Internal handoff notes"
 	waitIdle(t, o, c.ID)
 	if item := outItems(t, d, 1)[0]; item.Target.ReplyToID != "original" || item.Content != "I kept the draft private." {
@@ -607,7 +619,7 @@ func TestChannelSteerContinuationAfterRestart(t *testing.T) {
 	if !strings.Contains(run.request.Prompt, "Interrupted context") || !strings.Contains(run.request.Prompt, "Operator correction") {
 		t.Fatal(run.request)
 	}
-	sendFromCoordinator(t, next, c, map[string]any{"text": "Corrected"})
+	sendFromCoordinator(t, next, c, map[string]any{"text": "Corrected", "inherit_reply": true})
 	run.finish <- "Internal correction details"
 	waitIdle(t, next, c.ID)
 	if item := outItems(t, d, 1)[0]; item.Target.ReplyToID != "interrupted" {
@@ -1693,6 +1705,8 @@ func TestChannelSteerDelivery(t *testing.T) {
 			native, running, quiet   bool
 		}{
 			{"native", "First answer", "", "", true, false, false},
+			{"explicit native", "Internal notes", "explicit", "", true, false, false},
+			{"explicit restart", "Internal notes", "explicit", "", false, false, false},
 			{"agy native", "An unfinished", "interrupted", "", true, false, false},
 			{"agy restart", "An unfinished", "interrupted", "", false, false, false},
 			{"native quiet", "Private", "channel_no_reply", "", true, false, true},
@@ -1716,6 +1730,9 @@ func TestChannelSteerDelivery(t *testing.T) {
 					}
 				}
 				b := bindTestChannel(t, o, c, "steer")
+				if tc.silent == "explicit" {
+					enableExplicit(t, o, b)
+				}
 				if tc.send == "duplicate" {
 					if _, err := o.SendChannelOutbound(model.ChannelOutboundInput{BindingID: b.ID, Content: "Update", IdempotencyKey: "same"}); err != nil {
 						t.Fatal(err)
@@ -1830,6 +1847,12 @@ func TestChannelSteerDelivery(t *testing.T) {
 						t.Fatal(item)
 					}
 					ackItem(t, d, item)
+				}
+				if tc.silent == "explicit" {
+					if queue, err := d.ListQueuedTurns(c.ID); err != nil || len(queue) != 0 {
+						t.Fatal("steered segment queued a decision", err, queue)
+					}
+					sendFromCoordinator(t, o, c, map[string]any{"text": "Second answer"})
 				}
 				if tc.native && turn != nil {
 					emit(model.DriverEvent{Type: "done", Data: map[string]any{"response": "Second answer"}})

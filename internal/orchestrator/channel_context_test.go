@@ -82,7 +82,7 @@ func TestChannelContextMissingAndUnsafeFields(t *testing.T) {
 func TestInheritedAndQuotedChannelIDs(t *testing.T) {
 	o := &model.ChannelOrigin{Delivery: model.ChannelDelivery{ChannelTarget: model.ChannelTarget{ConversationID: "wrong[room]"}}}
 	got := turnContext(turnInput{origin: o}, model.Thread{Role: "coordinator"}, "", true, "")
-	if got != "[Reply destination: original chat conversation unavailable. Final text stays internal and is NOT sent to the chat. Call channel_send when ready to report to the user (inherits original reply/topic).]" {
+	if got != "[Reply destination: original chat conversation unavailable. Final text stays internal and is NOT sent to the chat. Call channel_send when ready to report to the user (set inherit_reply to true to quote the original message).]" {
 		t.Fatal(got)
 	}
 	quote := channelQuoted(model.ChannelQuote{ID: "[bad]", Text: "quoted body"})

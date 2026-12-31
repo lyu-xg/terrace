@@ -14,7 +14,28 @@ var ErrChannelUnavailable = errors.New("channel delivery is temporarily unavaila
 var ErrChannelMessageImmutable = errors.New("send a separate correction to preserve the channel sender’s original message")
 var ErrChannelUnbound = errors.New("conversation is unbound")
 
+type ChannelBindingPatch struct {
+	Topic, Running, Outbound *string
+	Owners                   *[]string
+	ExecPolicy               *ExecutionPolicy
+	Disable                  bool
+}
+
+type ChannelOpsAlert struct {
+	ID         string `json:"id"`
+	ProjectID  string `json:"project_id"`
+	BindingID  string `json:"binding_id"`
+	ThreadID   string `json:"thread_id"`
+	DeliveryID string `json:"delivery_id"`
+	Kind       string `json:"kind"`
+	Summary    string `json:"summary"`
+	Detail     string `json:"detail"`
+	CreatedAt  string `json:"created_at"`
+	AckedAt    string `json:"acked_at"`
+}
+
 type ChannelBinding struct {
+	OutboundMode      string           `json:"outbound_mode"`
 	ExecPolicy        *ExecutionPolicy `json:"exec_policy,omitempty"`
 	ID                string           `json:"id"`
 	ProjectID         string           `json:"project_id"`
@@ -125,6 +146,7 @@ const RoleChannelOutbound = "channel_outbound"
 const ChannelThreadContextLimit = 32 << 10
 
 type ChannelOutbound struct {
+	Automatic          bool     `json:"automatic,omitempty"`
 	ThreadContext      string   `json:"thread_context,omitempty"`
 	ViaTool            bool     `json:"via_tool,omitempty"`
 	Mode               string   `json:"mode"`
@@ -143,12 +165,13 @@ type ChannelSendOptions struct {
 	ReplyToID     string
 	InThread      *bool
 	Current       ChannelTarget
-	InheritReply  bool // Prefer the verified current message on a background update.
+	InheritReply  *bool // nil uses the direct-message default.
 	DuplicateOnly bool
 }
 
 // Mode and Send are chosen by the authenticated endpoint, never by the request body.
 type ChannelOutboundInput struct {
+	Automatic     bool                `json:"-"` // Set only by the orchestrator for automatic alerts.
 	OpenTopic     bool                `json:"open_topic,omitempty"`
 	ThreadContext string              `json:"thread_context,omitempty"`
 	Send          *ChannelSendOptions `json:"-"`
@@ -182,6 +205,7 @@ type ChannelOutboundResult struct {
 }
 
 type ChannelOrigin struct {
+	Nudged   bool             `json:"nudged,omitempty"`
 	Outbound *ChannelOutbound `json:"outbound,omitempty"`
 	Delivery ChannelDelivery  `json:"delivery"`
 	Source   *ChannelSource   `json:"source,omitempty"`
@@ -192,7 +216,7 @@ func (o *ChannelOrigin) Inherit() *ChannelOrigin {
 	if o == nil {
 		return nil
 	}
-	return &ChannelOrigin{Delivery: o.Delivery}
+	return &ChannelOrigin{Delivery: o.Delivery, Nudged: o.Nudged}
 }
 func (o *ChannelOrigin) SameRequest(p *ChannelOrigin) bool {
 	if o == nil || p == nil {
@@ -253,7 +277,10 @@ type ChannelAck struct {
 	Error              string   `json:"error"`
 }
 type ChannelFinish struct {
-	Kind, Content string
+	// A decision turn is eligible only on a normal direct finish, never a split.
+	Decision        *QueuedTurn
+	InternalFailure bool
+	Kind, Content   string
 	// Origin is the committed delivery outcome returned by UpdateMessage.
 	Origin *ChannelOrigin
 }
@@ -349,7 +376,10 @@ type ChannelStore interface {
 	ChannelExecutionPolicy(project, thread, binding string, related ...string) (*ExecutionPolicy, error)
 	ListChannelBindings(projectID, adapterID string) ([]ChannelBinding, error)
 	CreateChannelBinding(ChannelBinding, bool) (*ChannelBinding, error)
-	ConfigureChannelBinding(project, id string, topic, running *string, owners *[]string, disable bool, policy ...*ExecutionPolicy) error
+	PatchChannelBinding(project, id string, patch ChannelBindingPatch) error
+	MarkChannelDecision(delivery ChannelDelivery, noReply bool) error
+	ListChannelOpsAlerts(project string, unacked bool) ([]ChannelOpsAlert, error)
+	AckChannelOpsAlert(project, id string) (bool, error)
 	AcceptChannelEvent(adapter string, event ChannelEvent, admission *ChannelEventAdmission) (ChannelResult, error)
 	SameChannelTarget(binding string, a, b ChannelTarget) (bool, error)
 	ClaimChannelDeadNotice(adapter string) (*ChannelDeadNotice, error)

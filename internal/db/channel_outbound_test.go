@@ -35,7 +35,7 @@ func TestChannelOutboundUpgrade(t *testing.T) {
 	}
 	check(t, d.migrate())
 	check(t, d.conn.QueryRow("SELECT max(version) FROM schema_migrations").Scan(&version))
-	equal(t, version, execPolicyVersion)
+	equal(t, version, outboundModeVersion)
 	var initial int64
 	check(t, d.conn.QueryRow("SELECT outbound_seen_seq FROM threads WHERE id=?", b.ThreadID).Scan(&initial))
 	equal(t, initial, int64(0))
@@ -386,7 +386,7 @@ func TestChannelSendSharedReply(t *testing.T) {
 		{"missing", "", "", "", true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			send := &model.ChannelSendOptions{InheritReply: tc.inherit, Current: origin.Delivery.ChannelTarget, ReplyToID: tc.explicit}
+			send := &model.ChannelSendOptions{InheritReply: &tc.inherit, Current: origin.Delivery.ChannelTarget, ReplyToID: tc.explicit}
 			send.Current.ReplyToID = tc.current
 			sent, err := d.CreateChannelOutbound(model.ChannelOutboundInput{Mode: "proactive", ThreadID: b.ThreadID, Content: "Update", Send: send}, nil)
 			check(t, err)
@@ -394,7 +394,7 @@ func TestChannelSendSharedReply(t *testing.T) {
 			equal(t, sent.Message.ChannelOrigin.Delivery.ChannelTarget, model.ChannelTarget{ConversationID: b.ConversationID, ReplyToID: tc.want})
 		})
 	}
-	send := &model.ChannelSendOptions{InheritReply: true, Current: origin.Delivery.ChannelTarget, ReplyToID: "unknown"}
+	send := &model.ChannelSendOptions{InheritReply: new(true), Current: origin.Delivery.ChannelTarget, ReplyToID: "unknown"}
 	_, err = d.CreateChannelOutbound(model.ChannelOutboundInput{Mode: "proactive", ThreadID: b.ThreadID, Content: "Update", Send: send}, nil)
 	if !errors.Is(err, model.ErrChannelInput) {
 		t.Fatalf("explicit unknown parent: %v", err)

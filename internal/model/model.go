@@ -151,6 +151,7 @@ type Thread struct {
 	RuntimeNotice     *RuntimeNotice `json:"runtime_notice,omitempty"`
 	HistoryAfter      string         `json:"-"`
 	ChannelMain       bool           `json:"-"`
+	OutboundMode      string         `json:"-"`
 	ChannelMode       string         `json:"channel_running_mode,omitempty"`
 	ChannelDead       int            `json:"channel_dead_items,omitempty"`
 	IsDefault         bool           `json:"is_default"`

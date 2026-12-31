@@ -26,10 +26,10 @@ func TestChannelToolListing(t *testing.T) {
 		t.Fatal("read-only turn advertised channel_send")
 	}
 	schema := channelSend.InputSchema
-	if !slices.Equal(schema.Required, []string{"text"}) || len(schema.Properties) != 5 || schema.Properties["content_kind"].Default != "markdown" {
+	if !slices.Equal(schema.Required, []string{"text"}) || len(schema.Properties) != 6 || schema.Properties["inherit_reply"].Type != "boolean" || schema.Properties["content_kind"].Default != "markdown" {
 		t.Fatal(schema)
 	}
-	for _, want := range []string{"queued or duplicate send suppresses the automatic final reply", "final text stays internal", "original reply or topic"} {
+	for _, want := range []string{"queued or duplicate send suppresses the automatic final reply", "final text stays internal", "explicit outbound mode"} {
 		if !strings.Contains(channelSend.Description, want) {
 			t.Errorf("missing %q in %q", want, channelSend.Description)
 		}

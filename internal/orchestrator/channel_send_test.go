@@ -112,7 +112,7 @@ func TestChannelSendSuppressesFinal(t *testing.T) {
 		items := drainOutbox(t, d)
 		switch status {
 		case "queued":
-			if len(items) != 1 || items[0].Content != "Published once" || items[0].Target.ReplyToID != "" {
+			if len(items) != 1 || items[0].Content != "Published once" || items[0].Target.ReplyToID != status {
 				t.Fatal(items)
 			}
 		case "rejected":
@@ -155,7 +155,7 @@ func TestChannelSendInheritedDestination(t *testing.T) {
 				t.Fatal(err)
 			}
 			report := channelWorkerReport(t, o, driver, c)
-			result := sendFromCoordinator(t, o, c, map[string]any{"text": "Update"})
+			result := sendFromCoordinator(t, o, c, map[string]any{"text": "Update", "inherit_reply": true})
 			if result["thread_id"] != c.ID || result["created_thread"] != false {
 				t.Fatal(result)
 			}
@@ -268,7 +268,7 @@ func testChannelSendTopicLifecycle(t *testing.T, kind, mode string) {
 	run.finish <- "Do not duplicate"
 	waitIdle(t, o, child.ID)
 	items := drainOutbox(t, d)
-	if len(items) != 1 || items[0].Content != "Follow-up only" || items[0].ThreadID != child.ID || items[0].Target.TopicID != "topic" || items[0].Target.RootID != "segment-two" || items[0].Target.ReplyToID != "segment-two" {
+	if len(items) != 1 || items[0].Content != "Follow-up only" || items[0].ThreadID != child.ID || items[0].Target.TopicID != "topic" || items[0].Target.RootID != "segment-two" || items[0].Target.ReplyToID != "follow" {
 		t.Fatal(items)
 	}
 }
@@ -338,7 +338,7 @@ func TestChannelSendRejectsInvalidCalls(t *testing.T) {
 	}
 	for _, bad := range []map[string]any{
 		nil, {"text": false}, {"text": " "}, {"text": strings.Repeat("é", 8193)}, {"text": string([]byte{0xff})},
-		{"text": "x", "content_kind": "card"}, {"text": "x", "in_thread": true}, {"text": "x", "in_thread": "true"},
+		{"text": "x", "content_kind": "card"}, {"text": "x", "in_thread": true}, {"text": "x", "in_thread": "true"}, {"text": "x", "inherit_reply": "false"}, {"text": "x", "outbound_mode": "legacy"},
 		{"text": "x", "reply_to_message_id": "unknown"},
 	} {
 		deny(c, bad)

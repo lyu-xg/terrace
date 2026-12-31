@@ -242,6 +242,7 @@ func (d *Database) migrate() error {
 			{projectSchedulesVersion, migrateProjectSchedules},
 			{chatVersion, migrateChat},
 			{execPolicyVersion, migrateExecPolicy},
+			{outboundModeVersion, migrateOutboundMode},
 		}
 		if err := validateMigrations(migrations); err != nil {
 			return struct{}{}, err

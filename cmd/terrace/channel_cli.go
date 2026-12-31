@@ -24,7 +24,8 @@ const channelUsage = `Usage: terrace channel <command> [flags]
   record     Mirror an external message without sending it
   list       List bindings and discovered chats (--project ID, --json)
   bind       Bind a conversation to a project Coordinator
-  configure  Change a binding's topic mode, running mode or owners
+  configure  Change routing, outbound mode, owners or execution policy
+  alerts     List or acknowledge internal failure alerts (operator socket)
   disable    Disable a binding
   autobind   Set, show or disable a per-adapter direct-chat policy (operator socket)
   apply      Apply a JSON binding plan atomically (-f FILE, --dry-run)
@@ -46,7 +47,8 @@ func runChannel(args []string, stdout, stderr io.Writer) error {
 	fs.SetOutput(stderr)
 	var entry model.ChannelBindEntry
 	var out model.ChannelOutboundInput
-	var bindingID, file, owners string
+	var bindingID, file, owners, outboundMode, ack string
+	var unacked bool
 	var execPolicy json.RawMessage
 	var asJSON, dryRun bool
 	socket := fs.String("server", os.Getenv("TERRACE_SERVER"), "Local Unix socket path or unix:///path (default TERRACE_SERVER)")
@@ -71,7 +73,7 @@ func runChannel(args []string, stdout, stderr io.Writer) error {
 		}
 		fs.StringVar(&out.IdempotencyKey, "idempotency-key", "", "Stable retry key scoped to this binding")
 		fs.BoolVar(&asJSON, "json", false, "Print machine-readable JSON")
-	case "list", "bind", "configure", "disable":
+	case "list", "bind", "configure", "disable", "alerts":
 		desc := "Project ID (required)"
 		if cmd == "list" {
 			desc = "Filter bindings by project ID (default all projects)"
@@ -91,10 +93,21 @@ func runChannel(args []string, stdout, stderr io.Writer) error {
 		fs.BoolVar(&entry.ResetSession, "reset-session", false, "Confirm session reset for a thread with history")
 	}
 	if cmd == "configure" {
+		fs.Func("outbound-mode", "Outbound mode: explicit or legacy (root operator socket)", func(value string) error {
+			if value != "explicit" && value != "legacy" {
+				return errors.New("expected explicit or legacy")
+			}
+			outboundMode = value
+			return nil
+		})
 		fs.Func("exec-policy", "Execution policy JSON object or null to clear (root operator socket)", func(raw string) error {
 			execPolicy = json.RawMessage(raw)
 			return nil
 		})
+	}
+	if cmd == "alerts" {
+		fs.BoolVar(&unacked, "unacked", false, "List only unacknowledged alerts")
+		fs.StringVar(&ack, "ack", "", "Acknowledge this alert ID")
 	}
 	if cmd == "configure" || cmd == "disable" {
 		fs.StringVar(&bindingID, "binding", "", "Existing binding ID (required)")
@@ -173,6 +186,15 @@ func runChannel(args []string, stdout, stderr io.Writer) error {
 		}
 		_, err = fmt.Fprintln(stdout, strings.Join(fields, " "))
 		return err
+	case "alerts":
+		if unacked && ack != "" {
+			return errors.New("--ack and --unacked are mutually exclusive")
+		}
+		alerts, err := client.ChannelAlerts(ctx, entry.ProjectID, unacked, ack)
+		if err != nil || ack != "" {
+			return err
+		}
+		return json.NewEncoder(stdout).Encode(alerts)
 	case "list":
 		inv, err := client.Inventory(ctx, entry.ProjectID)
 		if err != nil {
@@ -200,6 +222,8 @@ func runChannel(args []string, stdout, stderr io.Writer) error {
 		patch := map[string]any{}
 		fs.Visit(func(f *flag.Flag) {
 			switch f.Name {
+			case "outbound-mode":
+				patch["outbound_mode"] = outboundMode
 			case "exec-policy":
 				patch["exec_policy"] = execPolicy
 			case "topic-mode":
@@ -211,7 +235,7 @@ func runChannel(args []string, stdout, stderr io.Writer) error {
 			}
 		})
 		if len(patch) == 0 {
-			return errors.New("configure requires --topic-mode, --running-mode, --owner-ids or --exec-policy")
+			return errors.New("configure requires --outbound-mode, --topic-mode, --running-mode, --owner-ids or --exec-policy")
 		}
 		return client.Configure(ctx, entry.ProjectID, bindingID, patch)
 	case "disable":

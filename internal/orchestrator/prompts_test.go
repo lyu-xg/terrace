@@ -278,7 +278,7 @@ func TestPromptChannelDelivery(t *testing.T) {
 		"A successful channel_send suppresses the automatic final reply for that message.",
 		"Use channel_no_reply for silence.",
 		"background task update, final text stays internal.",
-		"Call channel_send to report to the user. It inherits the original reply or topic.",
+		"Call channel_send to report to the user. Direct messages inherit the triggering reply by default.",
 	} {
 		if !strings.Contains(system, want) {
 			t.Errorf("missing guidance %q", want)
@@ -286,7 +286,7 @@ func TestPromptChannelDelivery(t *testing.T) {
 	}
 	origin := &model.ChannelOrigin{Delivery: model.ChannelDelivery{ChannelTarget: model.ChannelTarget{ConversationID: "room"}}}
 	header := turnContext(turnInput{senderRole: "worker_report", origin: origin}, c, "", true, "")
-	if header != "[Turn origin: background task update]\n"+`[Reply destination: original chat conversation "room". Final text stays internal and is NOT sent to the chat. Call channel_send when ready to report to the user (inherits original reply/topic).]` {
+	if header != "[Turn origin: background task update]\n"+`[Reply destination: original chat conversation "room". Final text stays internal and is NOT sent to the chat. Call channel_send when ready to report to the user (set inherit_reply to true to quote the original message).]` {
 		t.Fatal(header)
 	}
 }

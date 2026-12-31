@@ -239,6 +239,39 @@ func TestChannelOutboundSocket(t *testing.T) {
 	}
 }
 
+func TestExplicitProactiveSend(t *testing.T) {
+	f := setup(t, nil, "")
+	p, c, err := f.store.CreateProject(model.Project{Name: "Example", WorkspacePath: t.TempDir()})
+	must(t, err)
+	b, err := f.s.orch.BindChannel(model.ChannelBinding{ProjectID: p.ID, ThreadID: c.ID, AdapterID: "bot", ConversationID: "room", ConversationKind: "group", TopicMode: "on_reply"}, false)
+	must(t, err)
+	must(t, f.s.orch.PatchChannel(p.ID, b.ID, model.ChannelBindingPatch{Outbound: new("explicit")}))
+	handler := f.s.ChannelHandler(map[string]string{"bot": "fixture", "other": "other-token"})
+	a := fakeAdapter{handler, "fixture"}
+	const send = "/channel/v1/outbound/send"
+	const out = "/channel/v1/outbox"
+	in := model.ChannelOutboundInput{BindingID: b.ID, Content: "Public update"}
+	fakeAdapter{handler, "invalid"}.expect(t, "POST", send, in, 401)
+	fakeAdapter{handler, "other-token"}.expect(t, "POST", send, in, 404)
+	for _, endpoint := range []struct {
+		client fakeAdapter
+		path   string
+	}{{a, send}, {fakeAdapter{f.s.OperatorHandler(), ""}, "/api/channels/outbound/send"}} {
+		for _, open := range []bool{false, true} {
+			in.OpenTopic = open
+			r := decodeResponse[model.ChannelOutboundResult](t, endpoint.client.expect(t, "POST", endpoint.path, in, 200))
+			if r.Status != "queued" || r.Created != open || (r.ThreadID != c.ID) != open {
+				t.Fatal(r)
+			}
+			items := decodeResponse[struct{ Items []model.ChannelItem }](t, a.expect(t, "GET", out, nil, 200)).Items
+			if len(items) != 1 || items[0].ID != r.OutboxID || items[0].ThreadID != r.ThreadID || items[0].Content != in.Content {
+				t.Fatal(items)
+			}
+			a.expect(t, "POST", out+"/"+r.OutboxID+"/ack", model.ChannelAck{Status: "sent", LeaseID: items[0].LeaseID, PlatformMessageIDs: []string{"platform-" + r.OutboxID}}, 200)
+		}
+	}
+}
+
 func TestChannelOutboundOpenTopic(t *testing.T) {
 	for _, quote := range []bool{false, true} {
 		f := setup(t, nil, "")

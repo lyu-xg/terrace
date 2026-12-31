@@ -13,13 +13,13 @@ import (
 // Resolve delivery and persist its actual state under the same write lock as
 // the assistant's final message. A binding may have been disabled mid-turn.
 func insertChannelOutput(tx *sql.Tx, messageID string, f model.ChannelFinish) (*model.ChannelOrigin, error) {
-	var raw, thread string
+	var raw, thread, project, mode, role, status string
 	var active, queued bool
-	err := tx.QueryRow(`SELECT m.thread_id,m.channel_origin_json,
- EXISTS(SELECT 1 FROM channel_bindings b WHERE b.id=json_extract(m.channel_origin_json,'$.delivery.binding_id') AND b.disabled_at=''),
+	err := tx.QueryRow(`SELECT m.thread_id,m.channel_origin_json,t.project_id,m.role,m.status,coalesce(b.outbound_mode,''),coalesce(b.disabled_at='',0),
  EXISTS(SELECT 1 FROM channel_outbox WHERE message_id=m.id AND kind=?)
  FROM messages m JOIN threads t ON t.id=m.thread_id
- WHERE m.id=? AND t.role='coordinator' AND m.role IN ('assistant','channel_outbound') AND m.channel_origin_json!=''`, f.Kind, messageID).Scan(&thread, &raw, &active, &queued)
+ LEFT JOIN channel_bindings b ON b.id=json_extract(m.channel_origin_json,'$.delivery.binding_id') AND b.project_id=t.project_id
+ WHERE m.id=? AND t.role='coordinator' AND m.role IN ('assistant','channel_outbound') AND m.channel_origin_json!=''`, f.Kind, messageID).Scan(&thread, &raw, &project, &role, &status, &mode, &active, &queued)
 	if errors.Is(err, sql.ErrNoRows) {
 		return nil, nil
 	}
@@ -31,9 +31,39 @@ func insertChannelOutput(tx *sql.Tx, messageID string, f model.ChannelFinish) (*
 		// Retrying a committed finish must preserve its ID and any later receipt.
 		return o, err
 	}
-	if !active {
+	explicit := role == model.RoleChannelOutbound && o.Outbound != nil && o.Outbound.Mode == "proactive" && !o.Outbound.Automatic
+	switch {
+	case !active:
 		o.Outbound = &model.ChannelOutbound{Mode: "silent", DeliveryStatus: "suppressed", SilentReason: "binding_disabled"}
-	} else {
+	case o.Outbound != nil && o.Outbound.SilentReason == "explicit" && o.Outbound.DeliveryStatus == "":
+		// A replayed finish must not recreate an outbox row retired at cutover.
+		return o, nil
+	case role == "assistant" && status == "done" && o.Outbound != nil && o.Outbound.SilentReason == "channel_no_reply":
+		// The binding can switch modes after the tool call. Reserve the
+		// decision in the same transaction as the final silent message.
+		if mode == "explicit" && o.Delivery.CausalID != "" {
+			_, err = tx.Exec(`INSERT INTO channel_delivery_state(binding_id,delivery_id) VALUES(?,?)
+ ON CONFLICT(binding_id,delivery_id) DO NOTHING`, o.Delivery.BindingID, o.Delivery.CausalID)
+		}
+		return o, err
+	case !explicit && (mode == "explicit" || o.Nudged):
+		o.Outbound = &model.ChannelOutbound{Mode: "silent", DeliveryStatus: "suppressed", SilentReason: "explicit"}
+		// Boot recovery observes streaming rows. A guardrail stop is an
+		// interruption with a failure signal, unlike a user cancellation.
+		failed := status == "error" || status == "streaming" || status == "interrupted" && f.InternalFailure
+		if failed && (f.Kind == "turn_failed" || f.InternalFailure) {
+			if err := recordChannelFailure(tx, project, thread, messageID, o.Delivery); err != nil {
+				return nil, err
+			}
+		} else if status == "done" && mode == "explicit" && !o.Nudged && f.Decision != nil {
+			if err := queueChannelDecision(tx, project, thread, o, *f.Decision); err != nil {
+				return nil, err
+			}
+		}
+	case f.Kind == "":
+		// Internal-only finish. Preserve legacy suppression metadata.
+		return o, nil
+	default:
 		f.Content, err = secretguard.Outbound(f.Content)
 		if err != nil {
 			return nil, err
@@ -148,24 +178,71 @@ func recordedTargetKey(q queryer, binding string, t model.ChannelTarget) (string
 
 func channelTime(t time.Time) string { return t.UTC().Format("2006-01-02T15:04:05.000000Z") }
 
+// Tool sends and authenticated proactive sends share the same transcript role.
+// The orchestrator also used that role for legacy guardrail notifications.
+const explicitOutbox = `(json_extract(o.origin_json,'$.outbound.mode') IS 'proactive'
+ AND json_extract(o.origin_json,'$.outbound.automatic') IS NOT 1
+ AND EXISTS (SELECT 1 FROM messages m WHERE m.id=o.message_id AND m.thread_id=o.thread_id AND m.role='channel_outbound'))`
+
+// Keep live leases valid for successful receipts, but never retry them, even
+// if the binding switches back to legacy before the adapter responds.
+const retiredLease = `json_extract(o.origin_json,'$.outbound.silent_reason') IS 'explicit'`
+
+func retireImplicitOutbox(tx *sql.Tx, binding string) error {
+	if _, err := tx.Exec(`UPDATE channel_outbox AS o SET origin_json=json_set(origin_json,'$.outbound.silent_reason','explicit')
+ WHERE binding_id=? AND status='leased' AND NOT `+explicitOutbox, binding); err != nil {
+		return err
+	}
+	_, err := suppressOutbox(tx, `o.binding_id=? AND o.status='pending' AND NOT `+explicitOutbox, binding)
+	return err
+}
+
+type channelExpiry struct{ binding, thread, message, outbox, kind string }
+
+// Suppression is terminal. A dead row would raise a delivery failure and
+// prevent topic cleanup. Keep the outcome on the transcript instead.
+func suppressOutbox(tx *sql.Tx, where string, args ...any) ([]channelExpiry, error) {
+	rows, err := collect(tx, func(s scanner) (channelExpiry, error) {
+		var e channelExpiry
+		err := s.Scan(&e.thread, &e.message)
+		return e, err
+	}, "DELETE FROM channel_outbox AS o WHERE "+where+" RETURNING thread_id,message_id", args...)
+	if err != nil {
+		return nil, err
+	}
+	for _, e := range rows {
+		if _, err := tx.Exec(`UPDATE messages SET channel_origin_json=json_set(channel_origin_json,'$.outbound',
+ json_object('mode','silent','delivery_status','','silent_reason','explicit'))
+ WHERE id=? AND channel_origin_json!=''`, e.message); err != nil {
+			return nil, err
+		}
+	}
+	return rows, nil
+}
+
 const maxChannelAttempts = 8
 
 func expireChannelLeases(tx *sql.Tx, adapter, at string) ([]model.ChannelLeaseExpiry, error) {
-	type expiry struct{ binding, thread, message, outbox, kind string }
-	expired, err := collect(tx, func(s scanner) (expiry, error) {
-		var e expiry
+	suppressed, err := suppressOutbox(tx, `o.status='leased' AND o.available_at<=?
+ AND EXISTS (SELECT 1 FROM channel_bindings b WHERE b.id=o.binding_id AND b.adapter_id=?
+ AND (`+retiredLease+` OR (b.outbound_mode='explicit' AND NOT `+explicitOutbox+`)))`, at, adapter)
+	if err != nil {
+		return nil, err
+	}
+	expired, err := collect(tx, func(s scanner) (channelExpiry, error) {
+		var e channelExpiry
 		err := s.Scan(&e.binding, &e.thread, &e.message, &e.outbox, &e.kind)
 		return e, err
 	}, `UPDATE channel_outbox SET status='dead',lease_id='',last_error='Delivery lease expired',updated_at=?
  WHERE status='leased' AND available_at<=? AND attempts>=?
  AND binding_id IN (SELECT id FROM channel_bindings WHERE adapter_id=? AND disabled_at='')
  RETURNING binding_id,thread_id,message_id,id,kind`, at, at, maxChannelAttempts, adapter)
-	if err != nil || len(expired) == 0 {
+	if err != nil || len(expired)+len(suppressed) == 0 {
 		return nil, err
 	}
 	var updated []model.ChannelLeaseExpiry
 	index := map[string]int{}
-	for _, e := range expired {
+	for _, e := range append(expired, suppressed...) {
 		i, ok := index[e.thread]
 		if !ok {
 			thread, err := getThread(tx, e.thread)
@@ -179,7 +256,12 @@ func expireChannelLeases(tx *sql.Tx, adapter, at string) ([]model.ChannelLeaseEx
 			index[e.thread] = i
 			updated = append(updated, model.ChannelLeaseExpiry{Thread: *thread})
 		}
-		m, err := settleChannelDelivery(tx, e.binding, e.thread, e.message, e.outbox, e.kind, "dead", nil)
+		var m *model.Message
+		if e.outbox == "" {
+			m, err = one(tx.QueryRow("SELECT "+projectMessageColumns(false)+" FROM messages WHERE id=?", e.message), scanMessage)
+		} else {
+			m, err = settleChannelDelivery(tx, e.binding, e.thread, e.message, e.outbox, e.kind, "dead", nil)
+		}
 		if err != nil {
 			return nil, err
 		}
@@ -220,8 +302,10 @@ func (d *Database) ClaimChannelOutbox(adapter string, limit int) ([]model.Channe
 			return item, err
 		}, `SELECT o.id,o.binding_id,o.thread_id,o.kind,o.content,o.origin_json,b.conversation_kind,b.topic_mode FROM channel_outbox o JOIN channel_bindings b ON b.id=o.binding_id
  WHERE b.adapter_id=? AND b.disabled_at='' AND o.status IN ('pending','leased') AND o.available_at<=?
+ AND (b.outbound_mode!='explicit' OR `+explicitOutbox+`)
  AND NOT EXISTS(SELECT 1 FROM channel_outbox prev WHERE prev.binding_id=o.binding_id AND prev.target_key=o.target_key
- AND prev.status IN ('pending','leased') AND prev.rowid<o.rowid) ORDER BY o.rowid LIMIT ?`, adapter, channelTime(at), limit)
+ AND prev.status IN ('pending','leased') AND prev.rowid<o.rowid
+ AND json_extract(prev.origin_json,'$.outbound.silent_reason') IS NOT 'explicit') ORDER BY o.rowid LIMIT ?`, adapter, channelTime(at), limit)
 		if err != nil {
 			return nil, err
 		}
@@ -279,15 +363,15 @@ func (d *Database) AckChannelOutbox(adapter, id string, a model.ChannelAck) (*mo
 	dead, err := transaction(d.conn, func(tx *sql.Tx) (*model.Thread, error) {
 		var binding, thread, key, messageID, kind string
 		var attempts int
-		var opening bool
-		err := tx.QueryRow(`SELECT b.id,o.thread_id,o.attempts,o.target_key,o.message_id,o.kind,
+		var opening, retired bool
+		err := tx.QueryRow(`SELECT b.id,o.thread_id,o.attempts,o.target_key,o.message_id,o.kind,`+retiredLease+`,
  b.disabled_at='' AND b.topic_mode IN ('per_topic','on_reply') AND o.thread_id!=b.thread_id
  AND coalesce(json_extract(o.origin_json,'$.outbound.mode'),'')='proactive'
  AND coalesce(json_extract(o.origin_json,'$.delivery.topic_id'),'')=''
  AND coalesce(json_extract(o.origin_json,'$.delivery.root_id'),'')=''
  AND EXISTS(SELECT 1 FROM threads WHERE id=o.thread_id AND project_id=b.project_id AND role!='chat')
  FROM channel_outbox o JOIN channel_bindings b ON b.id=o.binding_id
- WHERE o.id=? AND b.adapter_id=? AND o.lease_id=? AND o.status='leased'`, id, adapter, a.LeaseID).Scan(&binding, &thread, &attempts, &key, &messageID, &kind, &opening)
+ WHERE o.id=? AND b.adapter_id=? AND o.lease_id=? AND o.status='leased'`, id, adapter, a.LeaseID).Scan(&binding, &thread, &attempts, &key, &messageID, &kind, &retired, &opening)
 		if errors.Is(err, sql.ErrNoRows) {
 			return nil, model.ErrChannelConflict
 		}
@@ -299,6 +383,13 @@ func (d *Database) AckChannelOutbox(adapter, id string, a model.ChannelAck) (*mo
 		next := at
 		if a.Status == "failed" {
 			status = "dead"
+			if retired && a.Retryable {
+				if _, err := suppressOutbox(tx, "o.id=?", id); err != nil {
+					return nil, err
+				}
+				updated, err = one(tx.QueryRow("SELECT "+projectMessageColumns(false)+" FROM messages WHERE id=?", messageID), scanMessage)
+				return nil, err
+			}
 			if a.Retryable && attempts < maxChannelAttempts {
 				status = "pending"
 				next = at.Add(time.Second * time.Duration(1<<min(attempts, 8)))
@@ -461,7 +552,9 @@ func recoverChannelOutputs(tx *sql.Tx) error {
 				_, err = insertChannelOutput(tx, v.id, model.ChannelFinish{Kind: "turn_failed"})
 			} else if origin != nil {
 				origin.Outbound = &model.ChannelOutbound{Mode: "silent", DeliveryStatus: "suppressed", SilentReason: "interrupted"}
-				_, err = tx.Exec("UPDATE messages SET channel_origin_json=? WHERE id=?", encodeOrigin(origin), v.id)
+				if _, err = tx.Exec("UPDATE messages SET channel_origin_json=? WHERE id=?", encodeOrigin(origin), v.id); err == nil {
+					_, err = insertChannelOutput(tx, v.id, model.ChannelFinish{InternalFailure: true})
+				}
 			}
 			if err != nil {
 				return err

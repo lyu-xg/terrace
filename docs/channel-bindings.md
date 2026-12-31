@@ -48,9 +48,11 @@ The list includes active and disabled bindings. Unbound discoveries are visible 
 
 `channel_send` queues a message to the Coordinator’s own active conversation. For example, a Web, `exec` or `message_coordinator` turn can call `channel_send({"text":"Build 128 is ready.","idempotency_key":"build-128-ready"})` while its final answer stays internal. Omit local paths, `file://` media and `thread://` links.
 
-For a direct chat message, Terrace sends the final answer automatically. A `queued` or `duplicate` result from `channel_send` suppresses that automatic reply. Use `channel_no_reply` for silence.
+In legacy mode, for a direct chat message Terrace sends the final answer automatically. A `queued` or `duplicate` result from `channel_send` suppresses that automatic reply. Use `channel_no_reply` for silence.
 
-For a background update that inherits a chat destination, final answers, choices and turn failures stay internal. Call `channel_send` to report to the chat. It defaults to the original reply or topic unless you supply `reply_to_message_id`. In `shared` mode an unverified inherited message ID falls back to a top-level post.
+For a background update that inherits a chat destination, final answers, choices and turn failures stay internal. Call `channel_send` to report to the chat. Background updates do not quote the triggering message by default. Set `inherit_reply: true` to request the original reference.
+
+On a direct chat turn, `channel_send` quotes the triggering platform message on the same binding by default in both modes. Set `inherit_reply: false` for a new message without that reference. An explicit `reply_to_message_id` takes precedence. Topic routing still applies, including any root needed to reach the topic. In `shared` mode a stale inherited reference falls back to a top-level post. The tool cannot select another binding.
 
 The tool accepts up to 16 KiB of UTF-8 `text`. The optional `content_kind` is `markdown` (default) or `text`. Feishu can fall back to text. Use a known platform `reply_to_message_id` to quote a message and `in_thread: true` to reply in a thread. Each turn can queue five messages. Reusing an `idempotency_key` on the same binding returns `duplicate` with the original IDs and consumes no additional slot. Workers and all inbound federation turns, including `standard` and `read_only`, cannot use `channel_send`.
 
@@ -58,7 +60,7 @@ A `shared` binding keeps the message in the calling thread. In a `per_topic` or 
 
 ### From the CLI or HTTP API
 
-Use `send` to queue a proactive message on a bound chat. Use `record` when another bot or service has already delivered the message. Recording creates a transcript entry without contacting the platform or starting an agent turn.
+In both `legacy` and `explicit` modes, authorized operators, Web clients and adapters with send permission can queue proactive messages using `send`. This includes opening a topic with `-new-topic` or `open_topic: true`. Use `record` when another bot or service has already delivered the message. Recording creates a transcript entry without contacting the platform or starting an agent turn.
 
 ```sh
 terrace channel send --adapter example --conversation release-room \
@@ -176,7 +178,7 @@ Repeating an applied plan reports `unchanged` for matching bindings and preserve
 
 ## Dedicated operator socket on Linux
 
-A root operator can run the binding CLI unattended while the Web API continues to require SSO. The operator listener serves binding inventory, bind, configure, disable, plan application, outbound send and record, and direct-chat policy management. The adapter keeps its separate listener and bearer token.
+A root operator can run the binding CLI unattended while the Web API continues to require SSO. The operator listener serves binding inventory, bind, configure, disable, plan application, outbound send and record, failure alert listing and acknowledgement, and direct-chat policy management. The adapter keeps its separate listener and bearer token.
 
 Install the [example socket unit](../examples/terrace-operator.socket.example) as `terrace-operator.socket`. Set its `Service=` to the existing service unit. PID 1 creates `/run/terrace-operator/` with `DirectoryMode=0755` and owns the `manage.sock` node as `root:root` with mode `0600`. The directory is traversable so the service account can inspect the socket's metadata. Connecting requires write access to the socket.
 
@@ -220,7 +222,7 @@ The adapter must identify the sender as internal and supply an exact tenant-key 
 
 Use `--running-mode queue|steer` to control messages that arrive during a turn. The default, `queue`, waits for the turn to finish. With `steer`, a follow-up in the same conversation and topic can guide the active turn when no earlier message is waiting. A quote chain and a topic on the same root are separate destinations.
 
-When the driver accepts a follow-up mid-turn, Terrace can queue visible text from the previous direct chat message if its automatic reply was still enabled. The new message gets its own automatic reply even if the previous segment was internal, used `channel_no_reply` or sent a message with `channel_send`. The five-send limit applies across all segments. If steering requires a restart, Terrace also checks that no tool was running and the turn had not failed. Stopping or resolving a turn still suppresses its reply.
+In legacy mode, when the driver accepts a follow-up mid-turn, Terrace can queue visible text from the previous direct chat message if its automatic reply was still enabled. The new message gets its own automatic reply even if the previous segment was internal, used `channel_no_reply` or sent a message with `channel_send`. The five-send limit applies across all segments. If steering requires a restart, Terrace also checks that no tool was running and the turn had not failed. Stopping or resolving a turn still suppresses its reply.
 
 New bindings use the policy's topic and running modes whether Terrace creates or reuses a project. Changing the policy leaves existing bindings unchanged.
 
@@ -235,6 +237,33 @@ If the expanded name exceeds the project-name limit, the conversation appears in
 Upgrade the Feishu adapter alongside core before enabling the policy. The adapter resolves a new internal direct chat using sender and conversation metadata before fetching content or uploading the first attachment. It retains the draft on a conflict, rate limit or temporary failure and delivers the first event through the usual queue and deduplication. Older adapters can discard an unbound draft during discovery.
 
 An adapter can list its own pending discoveries with `GET /channel/v1/discoveries` using its bearer token on the adapter listener. Each row contains only `id`, `kind`, `title` and `last_seen`.
+
+## Explicit outbound mode
+
+Schema 57 adds `outbound_mode` to each binding. Existing bindings keep the empty string, which has the same behavior as `legacy`. Read the value in `GET /api/projects/{id}/channel-bindings`. An instance owner signed in directly through SSO can send `{"outbound_mode":"explicit"}` to `PATCH /api/projects/{id}/channel-bindings/{binding_id}`. Omit the field to preserve it. Send `"legacy"` or `""` to restore automatic replies. Other values return HTTP 400. The root operator can use the dedicated Unix socket. Project Hub tools cannot change the mode or manage alerts.
+
+```sh
+socket=/run/terrace-operator/manage.sock
+terrace channel configure --server "$socket" --project PROJECT_ID --binding BINDING_ID --outbound-mode explicit
+terrace channel configure --server "$socket" --project PROJECT_ID --binding BINDING_ID --outbound-mode legacy
+```
+
+In `explicit` mode an agent must call `channel_send` to send a chat message. Final text, partial answers before a steer, `ask_user` cards, failure notices and automatic guardrail alerts stay in Terrace. Authenticated proactive sends through the CLI and HTTP APIs remain available.
+
+Switching to `explicit` cancels pending automatic deliveries. An adapter can still complete an existing lease, but Terrace will never retry that automatic delivery, even after switching back to `legacy`. Queued tool and authenticated proactive sends keep their place.
+
+If a direct chat turn finishes normally without calling `channel_send` or `channel_no_reply`, Terrace queues one internal decision turn with the original delivery and permissions. It asks the Coordinator to call `channel_send` if a reply is needed or finish silently. No further reminder follows. The delivery marker and queue entry commit together, including for detached turns. Background updates, failures, cancellations, steered-away segments and turns waiting for a choice or approval receive no reminder. Disabling the binding stops delivery and removes outstanding reminders.
+
+### Internal failure alerts
+
+Channel turn failures, including guardrail stops and interrupted runs recovered at startup, create a `turn_failed` alert in `channel_ops_alerts` for explicit bindings. The alert and structured log omit conversation content and driver diagnostics. Normal completion and user cancellation do not raise alerts.
+
+The instance owner can list alerts with `GET /api/projects/{id}/channel-ops-alerts?unacked=true` and acknowledge an alert with `POST /api/projects/{id}/channel-ops-alerts/{alert_id}/ack`. Omit the filter for acknowledged history. The Web response wraps the list in `alerts`. The operator CLI prints a JSON array. A watchdog can process each ID, then acknowledge it after handling succeeds. Repeated acknowledgements preserve the first timestamp.
+
+```sh
+terrace channel alerts --server "$socket" --project PROJECT_ID --unacked
+terrace channel alerts --server "$socket" --project PROJECT_ID --ack ALERT_ID
+```
 
 ## Workspace execution policies
 

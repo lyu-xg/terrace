@@ -4,6 +4,18 @@ This changelog follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) 
 
 ## [Unreleased]
 
+## [1.5.14] - 2026-12-31
+
+### Fixed
+
+- **Auto soft-steer for choice answers during active turns**: when a user selects an \`ask_user\` card option while the thread is still running and the new answer sits at the front of the queue, automatically attempt native/soft steer across both in-process and detached turns (preserving \`[Choice answer]\` context and \`ChoiceRequestID\`), falling back safely to queued delivery without ever canceling or restarting the running turn (#231).
+- **Lock queued choice replies**: treat \`ChoiceRequestID\` queue items as protected request replies (\`IsRequestReply: true\`), blocking queue edits and removals on the backend and hiding edit/remove actions in the composer queue tray (#231).
+- **Normalize assistant author labels without trailing colon**: omit the \`:\` separator when a thread uses the default/unspecified model (eliminating \`agy:\` labels), strip trailing colons on historical rows across Workspace, Chat, and search views, and attribute both label formats consistently in usage reports (#231).
+
+### Notes
+
+- Zero database migration (SQLite Schema 55 unchanged from \`v1.5.0\`–\`v1.5.13\`).
+
 ## [1.5.13] - 2026-12-31
 
 ### Added

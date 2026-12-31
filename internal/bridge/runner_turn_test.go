@@ -14,6 +14,7 @@ import (
 	"time"
 	"unicode/utf8"
 
+	"github.com/lyu-xg/terrace/internal/identity"
 	"github.com/lyu-xg/terrace/internal/runner"
 )
 
@@ -42,6 +43,22 @@ func TestTurnReason(t *testing.T) {
 	}
 	if turnReason("\x00\t\n") != "" {
 		t.Fatal("blank reason must preserve missing-exit fallback")
+	}
+}
+
+func TestTurnReasonSignedIdentity(t *testing.T) {
+	dir := t.TempDir()
+	s, err := identity.Open(filepath.Join(dir, identity.KeyFile), filepath.Join(dir, identity.PubFile), time.Minute)
+	if err != nil {
+		t.Fatal(err)
+	}
+	token, err := s.Sign(identity.Claims{Audience: "example", Role: "worker", ActorKind: "service", ProjectID: "p", ThreadID: "th", TurnID: "turn"}, time.Now())
+	if err != nil {
+		t.Fatal(err)
+	}
+	// A reattached server has no copy of the signed token to replace by value.
+	if turnReason("echo "+token+" end") != "echo [redacted] end" {
+		t.Fatal("signed identity was not fully redacted")
 	}
 }
 

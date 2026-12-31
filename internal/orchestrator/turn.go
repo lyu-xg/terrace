@@ -516,6 +516,10 @@ func (o *Orchestrator) invokeDriver(thread model.Thread, turn *activeTurn, strea
 		return err
 	}
 	request.ExecPolicy = policy
+	if err := o.signTurn(&request, turn.live.ID, turn.input); err != nil {
+		o.mu.Unlock()
+		return err
+	}
 	request.UnrestrictedMode = o.allowUnrestricted(thread, turn.input, policy)
 	if turn.guard.StartedAt.IsZero() && o.guards.status.Policy.Enabled {
 		turn.guard = model.StartGuard(o.guards.status.Policy.Timing, turn.live.ID, thread.ID, o.guardTime())

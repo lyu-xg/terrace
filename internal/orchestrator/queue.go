@@ -6,14 +6,17 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"reflect"
 	"slices"
 	"strings"
 
+	"github.com/lyu-xg/terrace/internal/identity"
 	"github.com/lyu-xg/terrace/internal/model"
 )
 
 // UserMessageOptions configures a direct, queued, or steered user message submission.
 type UserMessageOptions struct {
+	SSOSubject  string `json:"-"`
 	Prompt      string
 	AuthorLabel string
 	Attachments []model.Attachment
@@ -56,6 +59,9 @@ func (o *Orchestrator) SubmitUserMessageWithOptions(ctx context.Context, threadI
 		replyTo:     opts.ReplyTo.Clone(),
 		driver:      opts.Driver,
 		model:       opts.Model,
+	}
+	if opts.SSOSubject != "" {
+		input.cause.Principal = &identity.Principal{SenderID: opts.SSOSubject}
 	}
 	if opts.Effort != nil {
 		input.effort = strings.ToLower(strings.TrimSpace(*opts.Effort))
@@ -188,7 +194,7 @@ func (o *Orchestrator) submit(ctx context.Context, threadID string, input turnIn
 		return nil, model.ErrRequestUnavailable
 	}
 	if answer {
-		input.cause, input.origin = request.Cause, request.ChannelOrigin.Inherit()
+		input.cause, input.origin = request.Cause.WithPrincipalFrom(input.cause), request.ChannelOrigin.Inherit()
 	} else if input.senderRole == "user" && thread.Role == "coordinator" {
 		input.cause = input.cause.AtSender(thread.ID)
 	}
@@ -730,6 +736,10 @@ func (active turnInput) acceptsNativeSteer(in turnInput) bool {
 // the remaining routing constraints (including the approval floor) under the
 // active request identity. Never change the queued input used on fallback.
 func (o *Orchestrator) acceptsSteer(thread model.Thread, turn *activeTurn, input turnInput) bool {
+	// Native steer cannot refresh the process environment.
+	if turn.execPolicy.NeedsTurnIdentity() || turn.detached != nil && turn.detached.snapshot.ExecPolicy.NeedsTurnIdentity() {
+		return false
+	}
 	active := turn.input
 	if thread.ChannelMode != "" {
 		if thread.PendingRequest != nil || !input.origin.FromChat() ||
@@ -793,7 +803,7 @@ func (o *Orchestrator) stageSteerLocked(ctx context.Context, thread *model.Threa
 		(turn.input.cause.SuppressesAutoApproval() || o.canElevateSnapshot(*thread, turn.detached, input))
 	if item == nil && turn != nil && !turn.idleCompact && turn.input.peer == nil && !turn.input.cause.IsExternal() && input.senderRole == "user" {
 		if !restartOwner {
-			input.cause, input.origin = turn.input.cause, turn.input.origin.Inherit()
+			input.cause, input.origin = turn.input.cause.WithPrincipalFrom(input.cause), turn.input.origin.Inherit()
 		}
 		if (thread.BridgeID != "" || turn.execPolicy.RequiresBridge()) && !turn.recorded && input.driver == "" && input.model == "" {
 			// An implicit runtime on a correction targets the pending offer.
@@ -1119,7 +1129,7 @@ func (o *Orchestrator) nextSteersLocked(threadID string, ids []string) ([]model.
 		}
 		if len(items) > 0 {
 			first := items[0]
-			if first.DependencyID != item.DependencyID || !first.Cause.SameCause(item.Cause) || !sameSteerSource(first.ChannelOrigin, item.ChannelOrigin) || first.SenderRole != item.SenderRole || first.AuthorLabel != item.AuthorLabel ||
+			if first.DependencyID != item.DependencyID || !first.Cause.SameCause(item.Cause) || !reflect.DeepEqual(first.Cause.Principal, item.Cause.Principal) || !sameSteerSource(first.ChannelOrigin, item.ChannelOrigin) || first.SenderRole != item.SenderRole || first.AuthorLabel != item.AuthorLabel ||
 				first.Driver != item.Driver || first.Model != item.Model ||
 				first.EffortSet != item.EffortSet || first.Effort != item.Effort ||
 				first.HiddenContext != "" || item.HiddenContext != "" ||

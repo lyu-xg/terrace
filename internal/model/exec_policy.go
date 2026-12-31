@@ -15,18 +15,23 @@ import (
 // ExecutionPolicy narrows a workspace turn. EnvSet is stored as plain text
 // and must only contain non-secret configuration.
 type ExecutionPolicy struct {
-	RunnerBridge string            `json:"runner_bridge,omitempty"`
-	SandboxMode  string            `json:"sandbox_mode,omitempty"`
-	EnvMode      string            `json:"env_mode,omitempty"`
-	EnvAllowlist []string          `json:"env_allowlist,omitempty"`
-	EnvSet       map[string]string `json:"env_set,omitempty"`
-	Unrestricted *bool             `json:"unrestricted,omitempty"`
+	TurnIdentityAudience string            `json:"turn_identity_audience,omitempty"`
+	RunnerBridge         string            `json:"runner_bridge,omitempty"`
+	SandboxMode          string            `json:"sandbox_mode,omitempty"`
+	EnvMode              string            `json:"env_mode,omitempty"`
+	EnvAllowlist         []string          `json:"env_allowlist,omitempty"`
+	EnvSet               map[string]string `json:"env_set,omitempty"`
+	Unrestricted         *bool             `json:"unrestricted,omitempty"`
 }
+
+var audiencePattern = regexp.MustCompile(`^[A-Za-z0-9._:/-]{1,128}$`)
+
+func (p *ExecutionPolicy) NeedsTurnIdentity() bool { return p != nil && p.TurnIdentityAudience != "" }
 
 var runnerSelector = regexp.MustCompile(`^[A-Za-z0-9._:-]{1,128}$`)
 
 // An invalid selector keeps a conflict sticky across subsequent merges and serialization.
-const conflictingBridge = "!conflict"
+const conflictingRequirement = "!conflict"
 
 func (p *ExecutionPolicy) RequiresBridge() bool {
 	return p != nil && (p.RunnerBridge != "" || p.SandboxMode != "")
@@ -65,7 +70,10 @@ func (p *ExecutionPolicy) Validate() error {
 	if p == nil {
 		return nil
 	}
-	if p.RunnerBridge == conflictingBridge {
+	if p.NeedsTurnIdentity() && !audiencePattern.MatchString(p.TurnIdentityAudience) {
+		return errors.New("invalid or conflicting exec_policy turn_identity_audience")
+	}
+	if p.RunnerBridge == conflictingRequirement {
 		return errors.New("conflicting exec_policy runner_bridge requirements")
 	}
 	if p.RunnerBridge != "" && !runnerSelector.MatchString(p.RunnerBridge) {
@@ -130,7 +138,7 @@ func (p *ExecutionPolicy) Normalize() (*ExecutionPolicy, error) {
 	if err := p.Validate(); err != nil {
 		return nil, err
 	}
-	if p == nil || p.EnvMode == "" && len(p.EnvAllowlist) == 0 && len(p.EnvSet) == 0 && p.Unrestricted == nil && !p.RequiresBridge() {
+	if p == nil || p.EnvMode == "" && len(p.EnvAllowlist) == 0 && len(p.EnvSet) == 0 && p.Unrestricted == nil && !p.RequiresBridge() && !p.NeedsTurnIdentity() {
 		return nil, nil
 	}
 	q := *p
@@ -160,9 +168,16 @@ func MergeExecutionPolicy(project, binding *ExecutionPolicy) *ExecutionPolicy {
 		if p == nil {
 			continue
 		}
+		if p.NeedsTurnIdentity() {
+			if out.NeedsTurnIdentity() && out.TurnIdentityAudience != p.TurnIdentityAudience {
+				out.TurnIdentityAudience = conflictingRequirement
+			} else {
+				out.TurnIdentityAudience = p.TurnIdentityAudience
+			}
+		}
 		if p.RunnerBridge != "" {
 			if out.RunnerBridge != "" && out.RunnerBridge != p.RunnerBridge {
-				out.RunnerBridge = conflictingBridge
+				out.RunnerBridge = conflictingRequirement
 			} else {
 				out.RunnerBridge = p.RunnerBridge
 			}
@@ -190,7 +205,7 @@ func MergeExecutionPolicy(project, binding *ExecutionPolicy) *ExecutionPolicy {
 			maps.Copy(out.EnvSet, p.EnvSet)
 		}
 	}
-	if !out.RequiresBridge() && !out.ConfiguresEnv() && out.Unrestricted == nil {
+	if !out.NeedsTurnIdentity() && !out.RequiresBridge() && !out.ConfiguresEnv() && out.Unrestricted == nil {
 		return nil
 	}
 	if len(out.EnvAllowlist) == 0 {

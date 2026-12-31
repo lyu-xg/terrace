@@ -18,6 +18,7 @@ type BridgeDriverCapability struct {
 	Efforts           []string `json:"efforts"`
 }
 type BridgeCapabilities struct {
+	SupportsTurnIdentity   bool                     `json:"turn_identity,omitempty"`
 	SupportsCoordinator    bool                     `json:"coordinator,omitempty"`
 	SupportsBwrapSandbox   bool                     `json:"bwrap_sandbox,omitempty"`
 	SupportsExecPolicy     bool                     `json:"exec_policy,omitempty"`

@@ -24,6 +24,7 @@ import (
 	"github.com/coder/websocket/wsjson"
 	"github.com/lyu-xg/terrace/internal/config"
 	"github.com/lyu-xg/terrace/internal/db"
+	"github.com/lyu-xg/terrace/internal/identity"
 	"github.com/lyu-xg/terrace/internal/model"
 	"github.com/lyu-xg/terrace/internal/orchestrator"
 	"github.com/lyu-xg/terrace/internal/usage"
@@ -44,6 +45,11 @@ type fixture struct {
 
 func setup(t *testing.T, configure func(*config.Config), devStatic string) *fixture {
 	t.Helper()
+	return setupWithSigner(t, configure, devStatic, nil)
+}
+
+func setupWithSigner(t *testing.T, configure func(*config.Config), devStatic string, signer *identity.Signer) *fixture {
+	t.Helper()
 	cfg := &config.Config{FileScope: "workspace", WorkspaceScanRoot: t.TempDir(), CodexBin: "/bin/sh"}
 	cfg.SetDataDir(t.TempDir())
 	must(t, cfg.EnsureDataDirs())
@@ -58,6 +64,7 @@ func setup(t *testing.T, configure func(*config.Config), devStatic string) *fixt
 		releaseStop: make(chan struct{}, 1),
 	}
 	orch := orchestrator.New(orchestrator.Options{
+		TurnSigner:    signer,
 		ApprovalCards: cfg.RequireSSO && len(cfg.TrustedProxies) > 0,
 		Store:         store, Worktrees: wm, Bus: bus, UnrestrictedAgents: cfg.UnrestrictedAgents, DefaultModelForDriver: cfg.DefaultModelForDriver,
 		IsDriverDisabled:    cfg.IsDriverDisabled,

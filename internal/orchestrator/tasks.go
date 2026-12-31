@@ -168,7 +168,7 @@ func (o *Orchestrator) CreateProjectTask(ctx context.Context, p, owner string, r
 	if ctx.Err() != nil {
 		return nil, ctx.Err()
 	}
-	cause := o.activeCauseLocked(owner)
+	cause := o.assignmentCauseLocked(owner)
 	if direct || cause == nil {
 		cause = model.NewRoutingCause()
 	}

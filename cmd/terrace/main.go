@@ -37,6 +37,8 @@ import (
 var version string
 
 func main() {
+	// Child processes receive only credentials issued for their own launch.
+	_ = os.Unsetenv("TERRACE_TURN_IDENTITY_TOKEN")
 	if err := run(os.Args[1:]); err != nil {
 		fmt.Fprintln(os.Stderr, "terrace:", err)
 		os.Exit(1)
@@ -48,6 +50,8 @@ func run(args []string) error {
 		switch args[0] {
 		case "serve":
 			args = args[1:]
+		case "identity":
+			return runIdentity(args[1:], os.Stdout)
 		case "ops":
 			return runOps(args[1:], os.Stdout, os.Stderr)
 		case "channel":
@@ -110,7 +114,7 @@ func run(args []string) error {
 			return nil
 		default:
 			if !strings.HasPrefix(args[0], "-") {
-				return fmt.Errorf("unknown command %q (use serve, exec, channel, ops, bridge, backup-db, mcp-bridge, or version)", args[0])
+				return fmt.Errorf("unknown command %q (use serve, exec, identity, channel, ops, bridge, backup-db, mcp-bridge, or version)", args[0])
 			}
 		}
 	}
@@ -122,6 +126,7 @@ func printUsage() {
 
 Commands:
   serve       Run the Terrace web server (default when no subcommand is given)
+  identity    Export the turn signing public key (public-key)
   exec        Run a headless turn with default-parallel Worker convergence
   channel     Manage channel bindings on a running local server
   ops         Inspect usage and hygiene or manage retention via the root-only Unix socket
@@ -210,6 +215,7 @@ func serveWithOverrides(ctx context.Context, args []string, overrides *serveOver
 	var adapters, recorders []string
 	flags.Func("channel-adapter", "adapter ID=token_file (repeatable)", func(spec string) error { adapters = append(adapters, spec); return nil })
 	flags.Func("channel-recorder", "record_only adapter ID=token_file (repeatable)", func(spec string) error { recorders = append(recorders, spec); return nil })
+	identityFlags := addIdentityFlags(flags)
 	dataDir := flags.String("data-dir", cfg.DataDir, "Terrace data directory")
 	staticDir := flags.String("static-dir", "", "serve live static assets from disk instead of embedded assets")
 	fileScope := flags.String("file-scope", cfg.FileScope, "file access scope: host, home, or workspace")
@@ -305,6 +311,10 @@ func serveWithOverrides(ctx context.Context, args []string, overrides *serveOver
 		return err
 	}
 	defer lock.Close()
+	signer, err := identityFlags.open(cfg.DataDir)
+	if err != nil {
+		return fmt.Errorf("turn identity: %w", err)
+	}
 
 	listener, cleanup, activated, err := listenWithActivation(bindHost, *port, socketPath, web)
 	if err != nil {
@@ -393,6 +403,7 @@ func serveWithOverrides(ctx context.Context, args []string, overrides *serveOver
 	}
 	orch := orchestrator.New(orchestrator.Options{
 		Store: store, Worktrees: worktrees, Bus: bus, UnrestrictedAgents: cfg.UnrestrictedAgents,
+		TurnSigner:    signer,
 		ApprovalCards: approvalCards,
 		TurnRunner:    turnRunner, LaunchDetachedTurns: config.EnvBool("TERRACE_DETACHED_TURNS"),
 		Drivers:               driverGetter,

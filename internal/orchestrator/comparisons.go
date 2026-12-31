@@ -199,7 +199,7 @@ func (o *Orchestrator) CompareWorkers(ctx context.Context, projectID, parentID s
 	}
 	if !web {
 		g.Snapshot.Origin = o.activeDeliveryLocked(parentID)
-		g.Snapshot.Cause = o.activeCauseLocked(parentID)
+		g.Snapshot.Cause = o.assignmentCauseLocked(parentID)
 	}
 	if g.Snapshot.Cause == nil {
 		g.Snapshot.Cause = model.NewRoutingCause()

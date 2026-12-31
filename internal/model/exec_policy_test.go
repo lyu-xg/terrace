@@ -134,3 +134,35 @@ func TestExecutionPolicyRunner(t *testing.T) {
 		t.Fatal("old policy rejected")
 	}
 }
+
+func TestTurnIdentityAudience(t *testing.T) {
+	const name = "TERRACE_TURN_IDENTITY_TOKEN"
+	for _, p := range []ExecutionPolicy{{EnvAllowlist: []string{name}}, {EnvSet: map[string]string{name: "override"}}} {
+		if p.Validate() == nil {
+			t.Fatal("reserved token allowed")
+		}
+	}
+	for _, aud := range []string{"!conflict", " ", "x\n", "a+b", strings.Repeat("a", 129)} {
+		if (&ExecutionPolicy{TurnIdentityAudience: aud}).Validate() == nil {
+			t.Fatal("invalid audience allowed")
+		}
+	}
+	if json.Unmarshal([]byte(`{"turn_identity_audience":null}`), new(ExecutionPolicy)) == nil {
+		t.Fatal("null allowed")
+	}
+	a := &ExecutionPolicy{TurnIdentityAudience: "https://example.test/read-only_v1"}
+	b := &ExecutionPolicy{TurnIdentityAudience: "different"}
+	if MergeExecutionPolicy(nil, nil) != nil {
+		t.Fatal("enabled by default")
+	}
+	for _, p := range []*ExecutionPolicy{MergeExecutionPolicy(a, nil), MergeExecutionPolicy(nil, a), MergeExecutionPolicy(a, a)} {
+		got, err := p.Normalize()
+		if err != nil || !reflect.DeepEqual(got, a) {
+			t.Fatal("lost audience")
+		}
+	}
+	conflict := MergeExecutionPolicy(a, b)
+	if conflict.Validate() == nil || MergeExecutionPolicy(conflict, a).Validate() == nil {
+		t.Fatal("conflict cleared")
+	}
+}

@@ -114,7 +114,7 @@ func (s *connection) checkout(parent context.Context, t *localTurn) (model.TurnR
 		f.Role = "worker"
 	}
 	replacements := []string{"{{workspace}}", root, "{{workdir}}", dir}
-	req = model.TurnRequest{ExecPolicy: f.ExecPolicy, ProjectID: f.Project, ThreadID: f.Thread, Role: f.Role, Workdir: dir, BridgeRunner: true,
+	req = model.TurnRequest{ExecPolicy: f.ExecPolicy, TurnIdentityToken: f.TurnIdentityToken, ProjectID: f.Project, ThreadID: f.Thread, Role: f.Role, Workdir: dir, BridgeRunner: true,
 		ChannelBound: f.ChannelBound, CanForwardAsk: f.ForwardAsk, SVP: f.SVPRead, ScheduledBrief: f.SVPScheduled, FederationTools: f.FederationTools, PinRuntime: f.PinRuntime, Model: f.Model, Effort: f.Effort, Prompt: f.Prompt, TurnContext: f.Context,
 		SystemContext: f.System, RemoteSessionID: f.Session, MCPToken: f.MCP,
 		ReadOnly: f.AccessMode == model.AccessReadOnly, ExternalReadOnly: f.ExternalReadOnly,

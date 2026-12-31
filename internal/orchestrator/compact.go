@@ -2,6 +2,7 @@ package orchestrator
 
 import (
 	"context"
+	"crypto/rand"
 	"errors"
 	"fmt"
 	"path/filepath"
@@ -170,6 +171,9 @@ func (o *Orchestrator) distill(ctx context.Context, t model.Thread, focus string
 		p.PrepareTurn(&req)
 	}
 	if err := ctx.Err(); err != nil {
+		return "", err
+	}
+	if err := o.signTurn(&req, "compact_"+rand.Text(), turnInput{}); err != nil {
 		return "", err
 	}
 	var stream turnStream

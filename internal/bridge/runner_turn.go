@@ -209,7 +209,7 @@ func (t *localTurn) batch() ([]runner.Record, error) {
 func (s *connection) advance(t *localTurn) error {
 	id := t.offer.TurnID
 	lost := func(err error) error {
-		reason := turnReason(err.Error(), t.offer.MCP, s.welcome.Token)
+		reason := turnReason(err.Error(), t.offer.TurnIdentityToken, t.offer.MCP, s.welcome.Token)
 		fmt.Fprintln(os.Stderr, "Bridge turn", id, reason)
 		s.finishTurn(id)
 		return s.send(message{"type": "turn.lost", "turn_id": id, "reason": reason})

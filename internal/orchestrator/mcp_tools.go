@@ -303,7 +303,7 @@ func (o *Orchestrator) dispatchWorkerTool(ctx context.Context, actor mcp.Identit
 		}
 		o.mu.Lock()
 		origin := o.activeDeliveryLocked(actor.ThreadID)
-		cause := o.activeCauseLocked(actor.ThreadID)
+		cause := o.assignmentCauseLocked(actor.ThreadID)
 		o.mu.Unlock()
 		result, err := o.submit(ctx, thread.ID, turnInput{origin: origin, cause: cause,
 			prompt: prompt, hiddenContext: hidden, forwardedIntent: &forwardedIntent,
@@ -1661,7 +1661,7 @@ func (o *Orchestrator) persistWorker(ctx context.Context, worker model.Thread, a
 			input.senderRole, input.authorLabel, input.notify = "coordinator", title, true
 			input.forwardedIntent = &forwardedIntent
 			input.origin = o.activeDeliveryLocked(*worker.ParentThreadID)
-			input.cause = o.activeCauseLocked(*worker.ParentThreadID)
+			input.cause = o.assignmentCauseLocked(*worker.ParentThreadID)
 		}
 	}
 	thread, err := o.store.CreateThread(worker)

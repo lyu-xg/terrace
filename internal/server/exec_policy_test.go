@@ -1,10 +1,13 @@
 package server
 
 import (
+	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/lyu-xg/terrace/internal/config"
+	"github.com/lyu-xg/terrace/internal/identity"
 	"github.com/lyu-xg/terrace/internal/model"
 )
 
@@ -36,7 +39,7 @@ func TestExecPolicyOwnerAPI(t *testing.T) {
 			t.Helper()
 			f.raw("PATCH", path, strings.NewReader(body), headers, status)
 		}
-		const policy = `{"exec_policy":{"env_mode":"allowlist","env_allowlist":["B","A","B"],"unrestricted":false}}`
+		const policy = `{"exec_policy":{"turn_identity_audience":"example","env_mode":"allowlist","env_allowlist":["B","A","B"],"unrestricted":false}}`
 		for _, clear := range []string{`{"exec_policy":null}`, `{"exec_policy":{}}`} {
 			headers["X-SSO-Sub"] = "sso:other"
 			patch(policy, 403)
@@ -45,11 +48,13 @@ func TestExecPolicyOwnerAPI(t *testing.T) {
 			patch(`{}`, 200)
 			patch(`{"exec_policy":{"env_set":{"LD_PRELOAD":"blocked"}}}`, 400)
 			patch(`{"exec_policy":{"env_mod":"typo"}}`, 400)
+			patch(`{"exec_policy":{"turn_identity_audience":null}}`, 400)
+			patch(`{"exec_policy":{"env_set":{"TERRACE_TURN_IDENTITY_TOKEN":"override"}}}`, 400)
 			headers["X-SSO-Sub"] = "sso:other"
 			patch(clear, 403)
 			headers["X-SSO-Sub"] = "sso:owner"
 			got := read()
-			if !got.RestrictsExecution() || strings.Join(got.EnvAllowlist, ",") != "A,B" {
+			if got.TurnIdentityAudience != "example" || !got.RestrictsExecution() || strings.Join(got.EnvAllowlist, ",") != "A,B" {
 				t.Fatal("policy lost")
 			}
 			patch(clear, 200)
@@ -58,4 +63,26 @@ func TestExecPolicyOwnerAPI(t *testing.T) {
 			}
 		}
 	}
+}
+
+func TestTurnIdentityWebSubject(t *testing.T) {
+	dir := t.TempDir()
+	signer, err := identity.Open(filepath.Join(dir, identity.KeyFile), filepath.Join(dir, identity.PubFile), time.Minute)
+	must(t, err)
+	headers := map[string]string{"X-SSO-User": "Display", "X-SSO-Sub": "sso:subject", "Origin": "https://test.example"}
+	f := setupWithSigner(t, func(c *config.Config) {
+		c.RequireSSO = true
+		c.TrustedProxies = []string{"127.0.0.1/32"}
+		c.ExpectedOrigin = headers["Origin"]
+	}, "", signer)
+	_, c, err := f.store.CreateProject(model.Project{Name: "Policy", WorkspacePath: t.TempDir(), CoordinatorDriver: "codex", ExecPolicy: &model.ExecutionPolicy{TurnIdentityAudience: "web"}})
+	must(t, err)
+	body, _ := f.raw("POST", "/api/threads/"+c.ID+"/messages", strings.NewReader(`{"content":"test"}`), headers, 200)
+	run := receiveRun(t, f.run)
+	claims, err := identity.Verify(signer.Public(), run.TurnIdentityToken, "web", time.Now())
+	must(t, err)
+	if claims.ActorKind != "user" || claims.Principal != (identity.Principal{SenderID: "sso:subject"}) || strings.Contains(string(body), run.TurnIdentityToken) {
+		t.Fatal("incorrect SSO identity or exposed credential")
+	}
+	f.run.finish <- "Done"
 }

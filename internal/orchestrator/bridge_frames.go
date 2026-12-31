@@ -131,7 +131,8 @@ func (o *Orchestrator) BridgeFrame(c *bridge.Session, f bridge.Frame) error {
 			}
 			return err
 		case "turn.reject":
-			o.endBridgeLocked(bt, errors.New("offer rejected: "+f.Reason))
+			reason := c.TurnReason(f.Reason, bt.turn.token)
+			o.endBridgeLocked(bt, errors.New("offer rejected: "+reason))
 			return nil
 		}
 		return invalid

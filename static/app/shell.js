@@ -28,7 +28,7 @@ import { renderResetSessionModal } from "./thread-modals.js";
 import { renderComposerPreview } from "./composer.js";
 import { renderPendingAttachments } from "./send.js";
 import { renderThemeSettings } from "./theme.js";
-import { syncSidebarCollapseUi } from "./sidebar-collapse.js";
+import { isSidebarCollapsed, setSidebarCollapsed, syncSidebarCollapseUi } from "./sidebar-collapse.js";
 import { usage, preview } from "./boot.js";
 import { renderNotes } from "./notes.js";
 import { closeNotesPane } from "./notes-pane.js";
@@ -163,6 +163,15 @@ import { refreshCapabilities } from "./capabilities.js";
     return clamped > 0 ? -clamped : 0;
   }
 
+  // Keep split-pane swipes local. A worker can quote its own messages but never move the sidebar.
+  function desktopSwipeSurface(target, split, collapsed) {
+    if (target.closest("#sidebar")) return collapsed ? null : "sidebar";
+    if (target.closest("#notes-pane")) return split ? null : "notes";
+    if (split && target.closest("#worker-pane")) return collapsed ? "worker" : null;
+    if (target.closest(".main-pane")) return collapsed ? "collapsed" : "expanded";
+    return null;
+  }
+
   function wireSwipeNavigation() {
     const app = $("app");
     const hint = $("swipe-hint");
@@ -237,26 +246,39 @@ import { refreshCapabilities } from "./capabilities.js";
       visualEl._swipeReturnCleanup = finish;
     }
 
-    function surface() {
-      if (sidebarOverlayMq?.matches && $("sidebar").classList.contains("open")) return "sidebar";
-      return "main";
+    function surface(target) {
+      if (!sidebarOverlayMq?.matches) {
+        return desktopSwipeSurface(target, desktopConversations?.matches, isSidebarCollapsed());
+      }
+      if ($("sidebar").classList.contains("open")) {
+        return target.closest("#sidebar, #sidebar-backdrop") ? "drawer" : null;
+      }
+      return target.closest(".main-pane, .notes-pane") ? "phone" : null;
     }
 
     function action(area, dx) {
-      if (!dx) return;
-      if (area === "sidebar") {
+      if (!dx || area === "worker") return;
+      if (area === "drawer") {
         if (dx < 0) return { edge: "left", label: tr("swipe.close"), run: () => setSidebarOpen(false) };
         return;
       }
-      if (dx > 0 && !state.projectPageOpen && $("app").classList.contains("is-notes-single")) {
+      if (dx < 0 && (area === "sidebar" || area === "expanded")) {
+        return { edge: "left", label: tr("swipe.close"), run: () => setSidebarCollapsed(true) };
+      }
+      if (dx < 0 || area === "sidebar") return;
+      const canGoBack = !desktopConversations?.matches && !state.projectPageOpen;
+      if (canGoBack && $("app").classList.contains("is-notes-single")) {
         return { edge: "left", label: tr("notes.backToChat"), run: () => closeNotesPane() };
       }
       const thread = getActiveThread();
-      if (dx > 0 && !state.projectPageOpen && thread?.role === "worker") {
+      if (canGoBack && thread?.role === "worker") {
         const owner = ownerCoordinator(thread, state.threads);
         if (owner) return { edge: "left", label: displayThreadTitle(owner), run: returnToCoordinator };
       }
-      if (dx > 0 && sidebarOverlayMq?.matches) {
+      if (area === "collapsed") {
+        return { edge: "left", label: tr("swipe.menu"), run: () => setSidebarCollapsed(false) };
+      }
+      if (area === "phone") {
         return { edge: "left", label: tr("swipe.menu"), run: () => setSidebarOpen(true) };
       }
     }
@@ -316,7 +338,7 @@ import { refreshCapabilities } from "./capabilities.js";
     }
 
     function stillEligible() {
-      return !desktopConversations?.matches && gesture.area === surface() &&
+      return gesture.split === desktopConversations?.matches && gesture.area === surface(gesture.target) &&
         gesture.thread === state.activeThreadId && gesture.project === state.activeProjectId && !blocked() &&
         (!gesture.blockTarget || gesture.blockTarget.visualEl.isConnected);
     }
@@ -342,20 +364,18 @@ import { refreshCapabilities } from "./capabilities.js";
     document.addEventListener("touchstart", (event) => {
       suppressBlockSwipeClick = null;
       reset();
-      if (event.touches.length !== 1 || desktopConversations?.matches || blocked()) return;
+      if (event.touches.length !== 1 || blocked()) return;
       const target = event.target instanceof Element ? event.target : event.target?.parentElement;
       if (!target) return;
-      const area = surface();
-      const selector = {
-        sidebar: "#sidebar, #sidebar-backdrop",
-        main: ".main-pane, .notes-pane",
-      }[area];
-      if (!target.closest(selector) || target.closest(".compare-columns, textarea, input, select, [contenteditable]") ||
+      const area = surface(target);
+      if (!area || target.closest(".pane-splitter, .conversation-splitter, .compare-columns, textarea, input, select, [contenteditable]") ||
           scrollsHorizontally(target)) return;
       const touch = event.touches[0];
-      const blockTarget = area === "main" ? findBlockSwipeTarget(target) : null;
+      // Decide before direction lock so an expanded sidebar always wins over block reply.
+      const canReply = area === "phone" || area === "collapsed" || area === "worker";
+      const blockTarget = canReply ? findBlockSwipeTarget(target) : null;
       gesture = {
-        area, thread: state.activeThreadId, project: state.activeProjectId,
+        area, target, split: desktopConversations?.matches, thread: state.activeThreadId, project: state.activeProjectId,
         id: touch.identifier, x: touch.clientX, y: touch.clientY, time: event.timeStamp,
         horizontal: false, mode: null, direction: 0, threshold: Math.min(84, window.innerWidth * 0.22),
         blockTarget, blockRect: null, containerRect: null,

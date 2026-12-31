@@ -2562,7 +2562,7 @@ const exposeAppHelpers = `
     stubThreadNavigation(select) { selectThread = select; setSidebarOpen = () => {}; },
     ...preview,
     ...usage,
-    state, conversationPanes, populateDriverSelect, availableRuntime, renderProjectRuntimeFields, applyRuntimeToAllProjects, confirmRuntimeDefaults, submitProjectForm, openRuntimePicker, pinUnreadArrival, restoreDeferredUnread, shouldShowReadDivider, advanceSuppressedReadDivider, swipeCanCommit, blockSwipeCanCommit, blockSwipeOffset, rememberApproval,
+    state, conversationPanes, populateDriverSelect, availableRuntime, renderProjectRuntimeFields, applyRuntimeToAllProjects, confirmRuntimeDefaults, submitProjectForm, openRuntimePicker, pinUnreadArrival, restoreDeferredUnread, shouldShowReadDivider, advanceSuppressedReadDivider, desktopSwipeSurface, swipeCanCommit, blockSwipeCanCommit, blockSwipeOffset, rememberApproval,
     supportedEffortsForDriver, findCatalogModel, supportedEffortsForModel, resolveModelSelection, composerRuntime, usesDraftRuntime, formatRuntimeTriggerLabel, populateEffortSelect, resolveProjectRuntimeSelection, estimateContextWindow, fmtCompactTokens, contextRingMetrics,
     wireReadingSetting, normalizeThemePref, resolveEffectiveTheme, parseThemeSlashArgument, nextThemePrefForToggle,
     normalizeCoordRunningMode, effectiveCoordRunningMode, isCoordinatorSteerDefault, composerRunningSendMode, acceptProjectPickerSettings, composerShortcut,
@@ -2615,7 +2615,7 @@ const {
   parseSlashCommand, filterSlashCommands,
   moveProject, settleProjectOrder, fileLineSelection, indentFileText, normalizeFileInfo,
   fileConflict, parseFileJson, fileWritePayload, splitPickerPath,
-  state, conversationPanes, populateDriverSelect, availableRuntime, renderProjectRuntimeFields, applyRuntimeToAllProjects, confirmRuntimeDefaults, submitProjectForm, openRuntimePicker, pinUnreadArrival, restoreDeferredUnread, shouldShowReadDivider, advanceSuppressedReadDivider, swipeCanCommit, blockSwipeCanCommit, blockSwipeOffset, rememberApproval,
+  state, conversationPanes, populateDriverSelect, availableRuntime, renderProjectRuntimeFields, applyRuntimeToAllProjects, confirmRuntimeDefaults, submitProjectForm, openRuntimePicker, pinUnreadArrival, restoreDeferredUnread, shouldShowReadDivider, advanceSuppressedReadDivider, desktopSwipeSurface, swipeCanCommit, blockSwipeCanCommit, blockSwipeOffset, rememberApproval,
   supportedEffortsForDriver, findCatalogModel, supportedEffortsForModel, resolveModelSelection, composerRuntime, usesDraftRuntime, formatRuntimeTriggerLabel, populateEffortSelect, resolveProjectRuntimeSelection, estimateContextWindow, fmtCompactTokens, contextRingMetrics, renderImagePreviewStageHtml,
   normalizeThemePref, resolveEffectiveTheme, parseThemeSlashArgument, nextThemePrefForToggle,
   formatUsageWindow, usageMeterLabel, renderUsageQuotas, usageMeterPacing, renderUsageEfficiency,
@@ -3002,6 +3002,22 @@ modal = true; press({}, false); modal = false;
 settings = true; press({}, false); settings = false;
 runtime = true; press({}, false); runtime = false;
 notes = true; press({}, false);
+""")
+
+    def test_desktop_swipe_surfaces_via_node(self) -> None:
+        self.run_frontend_node("""
+const target = (...selectors) => ({ closest: selector => selectors.includes(selector) });
+for (const split of [false, true]) {
+  assert.equal(desktopSwipeSurface(target(".main-pane"), split, false), "expanded");
+  assert.equal(desktopSwipeSurface(target(".main-pane"), split, true), "collapsed");
+  assert.equal(desktopSwipeSurface(target("#sidebar"), split, false), "sidebar");
+  assert.equal(desktopSwipeSurface(target("#sidebar"), split, true), null);
+  assert.equal(desktopSwipeSurface(target("#notes-pane"), split, true), split ? null : "notes");
+}
+const worker = target("#worker-pane", ".main-pane");
+assert.equal(desktopSwipeSurface(worker, false, true), "collapsed");
+assert.equal(desktopSwipeSurface(worker, true, false), null);
+assert.equal(desktopSwipeSurface(worker, true, true), "worker");
 """)
 
     def test_swipe_commit_distance_and_flick_thresholds_via_node(self) -> None:

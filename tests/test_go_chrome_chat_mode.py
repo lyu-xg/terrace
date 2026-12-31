@@ -122,6 +122,18 @@ class GoChromeChatModeTest(go_chrome_harness.GoChromeTest):
         await self.wait("localStorage.terrace_mode === 'projects' && document.documentElement.dataset.projectAccent === 'rose' && "
                         "q('#active-project-title').innerText === 'Atlas'")
 
+    async def test_chat_ipad_sidebar_swipe(self):
+        await self.open(1180, 820, mobile=True)
+        await self.enter_chat()
+        await self.answer("Review the draft", "The draft is ready.")
+        block = "#message-list .role-assistant .md-block"
+        x, y = await self.point_inside(block)
+        await self.swipe((x, y), (x - 50, y), (x - 110, y))
+        await self.wait("document.documentElement.dataset.sidebarCollapsed === '1'")
+        x, y = await self.point_inside(block)
+        await self.swipe((x, y), (x + 50, y), (x + 110, y))
+        await self.wait("!document.documentElement.dataset.sidebarCollapsed && !q('#composer-reply-bar').checkVisibility()")
+
     async def test_chat_markdown_and_copy_actions(self):
         pid = self.new_project("Atlas")["project"]["id"]
         worker = self.api(f"/api/projects/{pid}/threads", "POST", {

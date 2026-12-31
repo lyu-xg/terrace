@@ -77,6 +77,58 @@ class GoChromeTerraceSettingsTest(go_chrome_harness.GoChromeTest):
             await self.cdp.reload()
             await self.wait(check)
 
+    async def test_conversation_width(self):
+        thread = self.new_project("Reading")["coordinator"]["id"]
+        self.seed_unread_transcript(thread, [
+            ("question", "user", "A long question. " * 30, []),
+            ("reply", "assistant", "A detailed answer. " * 30, []),
+        ])
+        await self.open(1680, 960, thread=thread)
+        await self.wait("q('.msg-wrap.role-user') && q('html').dataset.contentWidth === 'standard'")
+        await self.open_terrace_settings()
+
+        async def choose(setting, value):
+            await self.cdp.eval_js(f"""(() => {{
+                const select = document.querySelector('#settings-{setting}');
+                select.value = '{value}';
+                select.dispatchEvent(new Event('change', {{ bubbles: true }}));
+            }})()""")
+
+        fits = """[document.documentElement, ...document.querySelectorAll(
+            '.messages-container, .msg-wrap, .composer-wrap, .composer-box'
+        )].every(el => el.scrollWidth <= el.clientWidth)"""
+        for width, limits in [
+            ("standard", [880, 940, 820]),
+            ("wide", [1120, 1180, 1060]),
+            ("full", [None, None, None]),
+        ]:
+            if width != "standard":
+                await choose("content-width", width)
+            for size, limit in zip(("standard", "large", "compact"), limits):
+                if size != "standard" or width != "standard":
+                    await choose("font-size", size)
+                await self.wait(fits)
+                widths = await self.cdp.eval_js("""['.msg-wrap', '.composer-box'].map(selector => {
+                    const el = document.querySelector(selector);
+                    const parent = el.parentElement;
+                    const style = getComputedStyle(parent);
+                    return [el.offsetWidth, parent.clientWidth - parseFloat(style.paddingLeft)
+                        - parseFloat(style.paddingRight)];
+                })""")
+                for actual, available in widths:
+                    self.assertEqual(actual, limit or available, (width, size))
+        await self.cdp.reload()
+        await self.wait("""q('#conn-dot.ok') && q('.msg-wrap.role-user') &&
+            q('html').dataset.contentWidth === 'full' && q('#settings-content-width').value === 'full'""")
+        await self.cdp.set_viewport(390, 844, mobile=True)
+        await self.wait(f"innerWidth === 390 && {fits}")
+        await self.cdp.set_viewport(1680, 960)
+        await self.click("#btn-mode-chat")
+        await self.wait("location.hash.startsWith('#chat/chat_') && q('#composer-wrap').checkVisibility()")
+        await self.wait("q('#composer-box').offsetWidth === q('#composer-wrap').clientWidth - 40")
+        await self.cdp.set_viewport(390, 844, mobile=True)
+        await self.wait(f"innerWidth === 390 && {fits}")
+
     async def test_settings_desktop(self):
         await self.check_settings(1440, 900, mobile=False)
 
@@ -121,6 +173,7 @@ class GoChromeTerraceSettingsTest(go_chrome_harness.GoChromeTest):
         await self.click("#btn-lang", touch=mobile)
         await self.wait("""q('#btn-lang').dataset.activeLang === 'zh' && q('#settings-title').textContent === 'Terrace 设置'
             && q('#settings-font-size').selectedOptions[0].textContent === '标准'
+            && [...q("#settings-content-width").options].map(o => o.textContent).join() === "标准,宽屏,铺满"
             && q('#settings-tab-bridges').textContent.trim() === '远程节点'""")
         await self.click("[data-setting-theme=dark]", touch=mobile)
         await self.wait("""document.documentElement.dataset.themePref === 'dark' && q('[data-setting-theme=dark]').ariaPressed === 'true'

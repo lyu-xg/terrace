@@ -13,12 +13,14 @@
     (() => {
       let savedTheme;
       let savedFontSize;
+      let savedContentWidth;
       let savedAccent = "";
       let sidebarCollapsed = false;
       let chatMode = false;
       try {
         savedTheme = localStorage.getItem("terrace_theme") ?? localStorage.getItem("agy_projects_theme");
         savedFontSize = localStorage.getItem("terrace_font_size");
+        savedContentWidth = localStorage.getItem("terrace_content_width");
         sidebarCollapsed = localStorage.getItem("terrace_sidebar_collapsed") === "1";
         // Chat mode paints neutral from the first frame. A #thread or ?project deep link always means Projects.
         const hash = typeof location !== "undefined" ? location.hash || "" : "";
@@ -53,6 +55,8 @@
         : pref;
       document.documentElement.dataset.fontSize =
         savedFontSize === "compact" || savedFontSize === "large" ? savedFontSize : "standard";
+      document.documentElement.dataset.contentWidth =
+        savedContentWidth === "wide" || savedContentWidth === "full" ? savedContentWidth : "standard";
       document.documentElement.dataset.themePref = pref;
       document.documentElement.dataset.theme = theme;
       if (chatMode) document.documentElement.dataset.appMode = "chat";
@@ -1880,6 +1884,17 @@
             <option value="compact" data-i18n="settings.fontCompact">Compact</option>
             <option value="standard" data-i18n="settings.fontStandard" selected>Standard</option>
             <option value="large" data-i18n="settings.fontLarge">Large</option>
+          </select>
+        </div>
+        <div class="settings-row">
+          <div>
+            <label for="settings-content-width" data-i18n="settings.contentWidth">Conversation width</label>
+            <p id="settings-content-width-help" data-i18n="settings.contentWidthHelp">Applies to all tabs in this browser.</p>
+          </div>
+          <select id="settings-content-width" class="select-input" aria-describedby="settings-content-width-help" autocomplete="off">
+            <option value="standard" data-i18n="settings.widthStandard" selected>Standard</option>
+            <option value="wide" data-i18n="settings.widthWide">Wide</option>
+            <option value="full" data-i18n="settings.widthFull">Full width</option>
           </select>
         </div>
         <details id="global-instructions-panel" class="worktree-setup">

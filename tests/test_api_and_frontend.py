@@ -2303,7 +2303,7 @@ assert.equal(send.classList.contains("is-ready"), true);
         for path in ("chat.css", "app/chat-mode.js", "app/chat-sidebar.js"):
             self.assertIn(f"static/{path}?v=78", html)
         self.assertIn('aria-keyshortcuts="Alt+Shift+N"', html)
-        self.assertIn("--chat-column: min(800px, 100%)", css)
+        self.assertIn("width: min(var(--conversation-max-width), 100%)", css)
         for theme in ("light", "dark"):
             block = css.split(f':root[data-app-mode="chat"][data-theme="{theme}"]')[1].split("}")[0]
             self.assertRegex(block, r"--project-accent: #[0-9a-f]+ !important;")
@@ -2564,7 +2564,7 @@ const exposeAppHelpers = `
     ...usage,
     state, conversationPanes, populateDriverSelect, availableRuntime, renderProjectRuntimeFields, applyRuntimeToAllProjects, confirmRuntimeDefaults, submitProjectForm, openRuntimePicker, pinUnreadArrival, restoreDeferredUnread, shouldShowReadDivider, advanceSuppressedReadDivider, swipeCanCommit, blockSwipeCanCommit, blockSwipeOffset, rememberApproval,
     supportedEffortsForDriver, findCatalogModel, supportedEffortsForModel, resolveModelSelection, composerRuntime, usesDraftRuntime, formatRuntimeTriggerLabel, populateEffortSelect, resolveProjectRuntimeSelection, estimateContextWindow, fmtCompactTokens, contextRingMetrics,
-    wireFontSizeSetting, normalizeThemePref, resolveEffectiveTheme, parseThemeSlashArgument, nextThemePrefForToggle,
+    wireReadingSetting, normalizeThemePref, resolveEffectiveTheme, parseThemeSlashArgument, nextThemePrefForToggle,
     normalizeCoordRunningMode, effectiveCoordRunningMode, isCoordinatorSteerDefault, composerRunningSendMode, acceptProjectPickerSettings, composerShortcut,
     applyWsHello, sendWsPing, verifyWsLiveness, forceReconnectWs, connectWs, clearWsTimers, refreshWsSnapshot,
     beginCacheRead, finishCacheRead, isFresh, freshThread, projectSnapshotCache, trackCacheEvent,
@@ -5111,7 +5111,7 @@ for (const bad of [
         self.assertIn("align-items: flex-end;", user_wrap)
         user_bubble = css.split(".msg-wrap.role-user .msg-bubble {", 1)[1].split("}", 1)[0]
         self.assertIn("width: fit-content;", user_bubble)
-        self.assertIn("max-width: min(82%, 620px);", user_bubble)
+        self.assertIn("max-width: min(82%, var(--user-bubble-max-width));", user_bubble)
         self.assertIn("@media (hover: hover)", css)
         hover_media = css.split("@media (hover: hover) {", 1)[1].split("@media (hover: none)", 1)[0]
         self.assertNotIn("position: absolute", hover_media)
@@ -7780,55 +7780,83 @@ assert.equal(composerKeyAction({ key: "Enter" }, true, draft, "queue"), "queue")
 assert.equal(composerShortcut({ key: "Enter" }, false, "steer"), "auto");
 """)
 
-    def test_font_size_prepaint_and_device_preference(self):
+    def test_reading_settings_prepaint_and_device_preference(self):
         self.run_frontend_node(r"""
 const html = fs.readFileSync("static/index.html", "utf8");
 const head = html.split('<link rel="stylesheet"')[0];
 const prepaint = head.match(/<script>([\s\S]*?)<\/script>/)[1];
-const key = "terrace_font_size";
-const select = {};
-const root = sandbox.document.documentElement;
-sandbox.document.getElementById = id => id === "settings-font-size" ? select : {};
-let saved, writes = 0, storage;
-sandbox.localStorage = {
-  getItem: k => k === key ? saved : null,
-  setItem(k, value) { assert.equal(k, key); saved = value; writes++; },
-};
-win.addEventListener = (type, fn) => { if (type === "storage") storage = fn; };
-for (const value of [null, "invalid", "compact", "standard", "large"]) {
-  saved = value;
+for (const [id, key, attr, first, last] of [
+  ["settings-font-size", "terrace_font_size", "fontSize", "compact", "large"],
+  ["settings-content-width", "terrace_content_width", "contentWidth", "wide", "full"],
+]) {
+  const select = {};
+  const root = sandbox.document.documentElement;
+  sandbox.document.getElementById = name => name === id ? select : {};
+  let saved, writes = 0, storage;
+  sandbox.localStorage = {
+    getItem: k => k === key ? saved : null,
+    setItem(k, value) { assert.equal(k, key); saved = value; writes++; },
+  };
+  win.addEventListener = (type, fn) => { if (type === "storage") storage = fn; };
+  for (const value of [null, "invalid", first, "standard", last]) {
+    saved = value;
+    root.dataset = {};
+    vm.runInNewContext(prepaint, sandbox);
+    assert.equal(root.dataset[attr], [first, last].includes(value) ? value : "standard");
+  }
+  win.helpers.wireReadingSetting(id, key, attr, [first, last]);
+  assert.equal(select.value, last);
+  assert.equal(writes, 0);
+  for (const value of [first, last, "standard"]) {
+    select.value = value;
+    select.onchange();
+    assert.equal(root.dataset[attr], value);
+    assert.equal(saved, value);
+  }
+  storage({key, newValue: last, storageArea: sandbox.localStorage});
+  storage({key: "terrace_theme", newValue: "dark"});
+  assert.equal(select.value, last);
+  assert.equal(root.dataset[attr], last);
+  for (const event of [{key, newValue: "invalid"}, {key, newValue: null}, {key: null, newValue: null}]) {
+    storage({key, newValue: first});
+    storage(event);
+    assert.equal(select.value, "standard");
+    assert.equal(root.dataset[attr], "standard");
+  }
+  assert.equal(writes, 3);
+  sandbox.localStorage = { getItem() { throw Error("blocked"); }, setItem() { throw Error("blocked"); } };
   root.dataset = {};
   vm.runInNewContext(prepaint, sandbox);
-  assert.equal(root.dataset.fontSize, ["compact", "large"].includes(value) ? value : "standard");
-}
-win.helpers.wireFontSizeSetting();
-assert.equal(select.value, "large");
-assert.equal(writes, 0);
-for (const value of ["compact", "large", "standard"]) {
-  select.value = value;
+  assert.equal(root.dataset[attr], "standard");
+  select.value = last;
   select.onchange();
-  assert.equal(root.dataset.fontSize, value);
-  assert.equal(saved, value);
+  assert.equal(root.dataset[attr], last);
 }
-storage({key, newValue: "large", storageArea: sandbox.localStorage});
-storage({key: "terrace_theme", newValue: "dark"});
-assert.equal(select.value, "large");
-assert.equal(root.dataset.fontSize, "large");
-for (const event of [{key, newValue: "invalid"}, {key, newValue: null}, {key: null, newValue: null}]) {
-  storage({key, newValue: "compact"});
-  storage(event);
-  assert.equal(select.value, "standard");
-  assert.equal(root.dataset.fontSize, "standard");
-}
-assert.equal(writes, 3);
-sandbox.localStorage = { getItem() { throw Error("blocked"); }, setItem() { throw Error("blocked"); } };
-root.dataset = {};
-vm.runInNewContext(prepaint, sandbox);
-assert.equal(root.dataset.fontSize, "standard");
-select.value = "large";
-select.onchange();
-assert.equal(root.dataset.fontSize, "large");
 """)
+
+    def test_content_width_styles_and_labels(self):
+        css = frontend_source("css")
+        html = (APP_ROOT / "static/index.html").read_text()
+        labels = (APP_ROOT / "static/i18n.js").read_text()
+        self.assertRegex(html, r'id="settings-content-width"[^>]*autocomplete="off"')
+        for key in ("contentWidth", "contentWidthHelp", "widthStandard", "widthWide", "widthFull"):
+            for locale in labels.split("    zh: {"):
+                self.assertEqual(locale.count(f'"settings.{key}":'), 1)
+            self.assertIn(f'data-i18n="settings.{key}"', html)
+        for width, sizes in {
+            "standard": [(880, 720), (820, 680), (940, 760)],
+            "wide": [(1120, 880), (1060, 840), (1180, 920)],
+            "full": [("100%", 960)],
+        }.items():
+            for size, (column, bubble) in zip(("standard", "compact", "large"), sizes):
+                selector = ":root"
+                if width != "standard":
+                    selector += f'[data-content-width="{width}"]'
+                if size != "standard":
+                    selector += f'[data-font-size="{size}"]'
+                limit = column if width == "full" else f"{column}px"
+                self.assertRegex(css, re.escape(selector) + r"\s*\{\s*" +
+                                 rf"--conversation-max-width: {limit};\s*--user-bubble-max-width: {bubble}px;")
 
     def test_theme_settings_only_markup_i18n_and_prepaint(self) -> None:
         html = (APP_ROOT / "static" / "index.html").read_text(encoding="utf-8")

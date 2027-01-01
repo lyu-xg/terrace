@@ -32,12 +32,17 @@ type linkedNode struct {
 
 func linkedPair(t *testing.T) (*linkedNode, *linkedNode) {
 	t.Helper()
+	return linkedPairWithMode(t, model.ApprovalModeStandard)
+}
+
+func linkedPairWithMode(t *testing.T, mode string) (*linkedNode, *linkedNode) {
+	t.Helper()
 	a := fedSetup(t, "Alice", "https://host.example/alice")
 	b := fedSetup(t, "Bob", "https://host.example/bob")
 	fedProxy(t, a, b)
 	pa, pb := fedPair(t, a, b)
 	bind := func(n *fedNode, p *model.FederationPeer) *linkedNode {
-		project, thread, err := n.store.CreateProject(model.Project{Name: "Research", WorkspacePath: t.TempDir(), CoordinatorDriver: "codex", ApprovalMode: model.ApprovalModeAutoAll})
+		project, thread, err := n.store.CreateProject(model.Project{Name: "Research", WorkspacePath: t.TempDir(), CoordinatorDriver: "codex", ApprovalMode: mode})
 		must(t, err)
 		must(t, n.s.orch.StartHubServer())
 		raw := n.admin("POST", "links", response{"project_id": project.ID, "thread_id": thread.ID, "peer_id": p.ID, "local_alias": collaboration, "remote_alias": collaboration}, 200)
@@ -283,7 +288,7 @@ func TestFederationE2ERules(t *testing.T) {
 
 func TestFederationE2ETaint(t *testing.T) {
 	t.Setenv("TERRACE_UNRESTRICTED_AGENTS", "1")
-	a, b := linkedPair(t)
+	a, b := linkedPairWithMode(t, model.ApprovalModeAutoAll)
 	b.patch(response{"inbound_mode": "standard"})
 	carol, err := federation.LoadOrCreateIdentity(t.TempDir())
 	must(t, err)
@@ -528,7 +533,7 @@ func TestFederationE2EAdmin(t *testing.T) {
 
 func TestFederationE2EStandardSteer(t *testing.T) {
 	t.Setenv("TERRACE_UNRESTRICTED_AGENTS", "0")
-	a, b := linkedPair(t)
+	a, b := linkedPairWithMode(t, model.ApprovalModeAutoAll)
 	a.run.steers, b.run.steers = make(chan string, 4), make(chan string, 4)
 	a.patch(response{"inbound_mode": "standard", "allow_ordinary_text": true})
 	b.patch(response{"inbound_mode": "standard", "reply_policy": "auto_allow_replies"})
@@ -750,4 +755,22 @@ func TestFederationE2ETrustedAndAutoAllowAll(t *testing.T) {
 		eq(t, a.exchange(id).State, "completed")
 		a.checkTranscript(model.RoleRemotePeerReply, id, "The schedule changed.")
 	}
+}
+
+func TestFederationE2EProjectAutoAll(t *testing.T) {
+	a, b := linkedPairWithMode(t, model.ApprovalModeAutoAll)
+	req := a.start()
+	peer := a.tool(req, "list_remote_peers", nil)["peers"].([]any)[0].(map[string]any)
+	eq(t, peer["outbound_policy"], any("auto_all"))
+	eq(t, peer["reply_policy"], any("auto_all"))
+	receipt := a.send(req, "Review this change.", true)
+	eq(t, receipt["status"], any("queued_outbound"))
+	id := receipt["exchange_id"].(string)
+	a.waitEvent("message.created", model.RoleRemotePeerSent)
+	eq(t, a.exchange(id).ApprovalRequestID, "")
+	b.nextTurn()
+	b.finish("Reviewed.")
+	// The remote ask is untrusted, so the reply still requires a card.
+	eq(t, b.pending().Preview.Body, "Reviewed.")
+	eq(t, b.exchange(id).State, "awaiting_reply_approval")
 }

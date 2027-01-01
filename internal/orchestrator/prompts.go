@@ -292,6 +292,9 @@ func workspaceContext(project model.Project, thread model.Thread, coord *model.T
 		fmt.Sprintf("- Primary workspace: `%s`", project.WorkspacePath),
 		fmt.Sprintf("- Your working directory: `%s`", thread.Workdir),
 	}
+	if project.ApprovalMode != "" {
+		workspace = append(workspace, "- Approval mode: "+singleLine(project.ApprovalMode))
+	}
 	if thread.Role == "coordinator" {
 		workspace = append(workspace, "", "## Project Repositories")
 		for _, repo := range repos {

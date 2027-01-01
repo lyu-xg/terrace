@@ -289,7 +289,7 @@ func (o *Orchestrator) PatchThreadSettings(id string, patch model.ThreadPatch) (
 		if patch.Effort != nil {
 			effort = *patch.Effort
 		}
-		if !remote.Capabilities.Supports(targetDriver, targetModel, effort) {
+		if !o.bridgeCapabilities(remote).Supports(targetDriver, targetModel, effort) {
 			return nil, ErrBridgeRuntime
 		}
 	}

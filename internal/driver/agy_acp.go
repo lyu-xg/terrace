@@ -10,6 +10,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"strings"
 	"sync"
 	"time"
@@ -65,6 +66,8 @@ type agyACP struct {
 	steer           chan agyCorrection
 	closed          chan struct{}
 	writeErr        chan error
+	rejectedTools   []string
+	rejectedCount   int
 	unrestricted    bool
 	promptID        int
 	mediaRetryText  string // Cleared permanently on progress, steer or retry.
@@ -99,6 +102,20 @@ func (a *agyACP) request(id int, method string, params object) error {
 	return a.write(object{"jsonrpc": "2.0", "id": id, "method": method, "params": params})
 }
 
+func (a *agyACP) recordRejection(name string) {
+	a.rejectedCount++
+	if len(a.rejectedTools) >= 5 {
+		return
+	}
+	if len(name) > 96 || strings.ContainsAny(name, "\r\n") {
+		name = "unknown tool"
+	}
+	name = a.redact(name)
+	if !slices.Contains(a.rejectedTools, name) {
+		a.rejectedTools = append(a.rejectedTools, name)
+	}
+}
+
 // ACP requests share stdout with replies. Answer on a separate writer so
 // backpressure on stdin cannot prevent the child from draining stdout.
 func (a *agyACP) callback(frame object) {
@@ -113,6 +130,9 @@ func (a *agyACP) callback(frame object) {
 		allow := a.unrestricted || (tool["name"] == "call_mcp_tool" && args["ServerName"] == "project_hub")
 		outcome := object{"outcome": "cancelled"}
 		if p["sessionId"] == a.sessionID && a.sessionID != "" {
+			if !allow {
+				a.recordRejection(firstText(tool["name"], "unknown tool"))
+			}
 			for _, v := range asArray(p["options"]) {
 				opt := asObject(v)
 				if (allow && opt["kind"] == "allow_once") || (!allow && opt["kind"] == "reject_once") {
@@ -218,7 +238,11 @@ func (d agyDriver) runACP(ctx context.Context, req model.TurnRequest, bridge mcp
 	if err != nil {
 		a.fail("agy ACP: " + err.Error())
 	} else {
-		a.done(a.resolveFinalReply(""))
+		content := a.resolveFinalReply("")
+		if a.rejectedCount > 0 && strings.TrimSpace(content) == "" {
+			return fmt.Errorf("agy ACP: restricted mode blocked %d tool request(s) (%s) and the turn returned no reply. Check permissions on the isolated runner", a.rejectedCount, strings.Join(a.rejectedTools, ", "))
+		}
+		a.done(content)
 	}
 	return nil
 }
@@ -525,6 +549,7 @@ func (a *agyACP) accept() {
 	a.flushAllTraces()
 	a.currentText.Reset()
 	a.settledReplies = nil
+	a.rejectedTools, a.rejectedCount = nil, 0
 	a.currentStepKey, a.messageID, a.activeThoughtID = "", "", ""
 	a.lastPromotedID, a.lastPromotedText = "", ""
 	a.stepEnded = false

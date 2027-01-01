@@ -664,6 +664,11 @@ func TestAgyModelGroupingAndVariantResolution(t *testing.T) {
 	}, "\n")
 
 	grouped := parseAgyModels(sample)
+	groups := BridgeEffortModels(grouped)
+	if len(groups) == 0 || groups[grouped[0].ID]["medium"] != grouped[0].EffortModels["medium"] {
+		t.Fatal(groups)
+	}
+	delete(groups[grouped[0].ID], "medium") // Capability snapshots must not mutate the catalog.
 	want := []ModelOption{
 		{
 			ID:            "gemini-2.5-pro-high",

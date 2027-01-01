@@ -97,6 +97,8 @@ func (s *Server) OperatorHandler() http.Handler {
 	mux := http.NewServeMux()
 	s.bindingRoutes(mux, false)
 	s.bridgeRoutes(mux, true)
+	route(mux, "GET /ops/projects/{project_id}", s.operatorProjectPolicy)
+	route(mux, "PATCH /ops/projects/{project_id}", s.operatorProjectPolicy)
 	route(mux, "GET /ops/hygiene/report", s.hygieneReport)
 	route(mux, "GET /ops/usage/efficiency", s.getUsageEfficiency)
 	route(mux, "POST /ops/hygiene/resolve-done", s.resolutionAction(false, "operator-uds"))
@@ -107,11 +109,17 @@ func (s *Server) OperatorHandler() http.Handler {
 		adapter := r.PathValue("adapter")
 		switch r.Method {
 		case http.MethodPut:
-			var p model.AutoBindPolicy
+			var p struct {
+				model.AutoBindPolicy
+				Outbound outboundModeInput `json:"outbound_mode"`
+			}
 			if err := decodeBody(w, r, &p, 32<<10, false); err != nil {
 				return nil, err
 			}
-			return response{"ok": true}, channelError(s.store.SetAutoBindPolicy(adapter, &p))
+			if p.Outbound.value != nil {
+				p.OutboundMode = *p.Outbound.value
+			}
+			return response{"ok": true}, channelError(s.store.SetAutoBindPolicy(adapter, &p.AutoBindPolicy))
 		case http.MethodDelete:
 			return response{"ok": true}, channelError(s.store.SetAutoBindPolicy(adapter, nil))
 		default:
@@ -121,6 +129,7 @@ func (s *Server) OperatorHandler() http.Handler {
 	}
 	for _, method := range []string{"GET", "PUT", "DELETE"} {
 		route(mux, method+" /api/channel-autobind/{adapter}", policy)
+		route(mux, method+" /ops/channel-autobind/{adapter}", policy)
 	}
 	return mux
 }

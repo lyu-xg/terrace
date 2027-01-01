@@ -109,9 +109,6 @@ func (s *Server) bridgeRoutes(mux *http.ServeMux, operator bool) {
 		}
 		return response{"ok": true}, nil
 	})
-	if operator {
-		return
-	}
 	register("GET", "/bridges/{bridge_id}", func(_ http.ResponseWriter, r *http.Request, _ bridgeAdmin, _ string) (any, error) {
 		b, err := s.lookupBridge(r.PathValue("bridge_id"))
 		return response{"bridge": b}, err
@@ -143,6 +140,9 @@ func (s *Server) bridgeRoutes(mux *http.ServeMux, operator bool) {
 		b, err = s.lookupBridge(b.ID)
 		return response{"bridge": b}, err
 	})
+	if operator {
+		return
+	}
 	register("GET", "/threads/{thread_id}/bridge", func(_ http.ResponseWriter, r *http.Request, d bridgeAdmin, _ string) (any, error) {
 		worker, err := d.GetBridgeWorker(threadID(r))
 		return response{"worker": worker}, err

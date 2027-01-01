@@ -99,8 +99,7 @@ func TestRenderedPromptGoldens(t *testing.T) {
 				t.Fatalf("rendered prompt changed. Review the diff after regenerating with -update-prompt-goldens.\n%s", got)
 			}
 
-			// Approval policy is enforced server-side in request_approval; toggling
-			// ApprovalMode must not mutate SystemContext or inject conflicting rules.
+			// Only the server-supplied mode may change across policy settings.
 			for _, mode := range []string{model.ApprovalModeAutoLocal, model.ApprovalModeAutoAll} {
 				t.Run(mode, func(t *testing.T) {
 					elevated := store.project
@@ -109,7 +108,7 @@ func TestRenderedPromptGoldens(t *testing.T) {
 					if err != nil {
 						t.Fatal(err)
 					}
-					if rendered != got {
+					if !strings.Contains(rendered, "- Approval mode: "+mode) || rendered != strings.Replace(got, "- Approval mode: standard", "- Approval mode: "+mode, 1) {
 						t.Fatalf("approval mode %q mutated static SystemContext:\n%s", mode, rendered)
 					}
 				})

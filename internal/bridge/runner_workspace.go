@@ -119,6 +119,9 @@ func (s *connection) checkout(parent context.Context, t *localTurn) (model.TurnR
 		SystemContext: f.System, RemoteSessionID: f.Session, MCPToken: f.MCP,
 		ReadOnly: f.AccessMode == model.AccessReadOnly, ExternalReadOnly: f.ExternalReadOnly,
 		UnrestrictedMode: f.Unrestricted && !f.ExecPolicy.RestrictsExecution() && !f.ExternalReadOnly && f.AccessMode != model.AccessReadOnly, CtxDir: filepath.Join(s.Dir, "contexts", f.Thread)}
+	if f.Driver == "agy" {
+		s.resolveAgyModel(&req)
+	}
 	if s.Sandbox == "bwrap" && (!s.caps.SupportsBwrapSandbox || !s.caps.CanResume(f.Driver)) {
 		req.RemoteSessionID = ""
 	}

@@ -25,6 +25,7 @@ import (
 	"github.com/coder/websocket"
 	"github.com/coder/websocket/wsjson"
 	"github.com/lyu-xg/terrace/internal/bridge"
+	"github.com/lyu-xg/terrace/internal/config"
 	"github.com/lyu-xg/terrace/internal/db"
 	"github.com/lyu-xg/terrace/internal/mcp"
 	"github.com/lyu-xg/terrace/internal/model"
@@ -847,5 +848,30 @@ func TestBridgeRemoteEvidence(t *testing.T) {
 			f.send(c, wire{"type": "turn.finished", "turn_id": id})
 			f.wait(done)
 		})
+	}
+}
+
+func TestBridgeAgyLegacyRuntime(t *testing.T) {
+	f := newBridgeFixture(t, "runner")
+	f.drivers = []model.BridgeDriverCapability{{Name: "agy", LoggedIn: true, Models: []string{"sample-high"}, Efforts: []string{"high", "medium"}}}
+	f.o.cachedDrivers = func() []config.DriverOption {
+		return []config.DriverOption{{ID: "agy", Models: []config.ModelOption{{ID: "sample-high", EffortModels: map[string]string{"medium": "sample-medium", "high": "sample-high"}}}}}
+	}
+	c, _ := f.connect("one", 0)
+	for _, tc := range []struct{ name, effort string }{{"unknown", ""}, {"sample-medium", "high"}, {"sample-high", "unsupported"}, {"sample-medium", ""}} {
+		_, err := f.d.UpdateThread(f.w.ID, model.ThreadPatch{Driver: new("agy"), Model: &tc.name, Effort: &tc.effort})
+		f.check(err)
+		_, err = f.o.SubmitUserMessageWithOptions(f.ctx, f.w.ID, UserMessageOptions{Prompt: "test"})
+		if tc.name != "sample-medium" || tc.effort != "" {
+			if !errors.Is(err, ErrBridgeRuntime) {
+				t.Fatal(tc, err)
+			}
+			continue
+		}
+		f.check(err)
+		offer := f.read(c, "turn.offer")
+		if offer["model"] != "sample-high" || offer["effort"] != "medium" {
+			t.Fatal(offer["model"], offer["effort"])
+		}
 	}
 }

@@ -66,39 +66,45 @@ func safeEnvName(name string) bool {
 	return !strings.HasPrefix(key, "GIT_CONFIG_") && !strings.HasPrefix(key, "LD_") && !strings.HasPrefix(key, "DYLD_") && !strings.HasPrefix(key, "TERRACE_")
 }
 
+// RuntimeConfigError distinguishes permanent configuration faults from
+// failures reading the same policy from storage.
+type RuntimeConfigError string
+
+func (e RuntimeConfigError) Error() string { return string(e) }
+
 func (p *ExecutionPolicy) Validate() error {
 	if p == nil {
 		return nil
 	}
 	if p.NeedsTurnIdentity() && !audiencePattern.MatchString(p.TurnIdentityAudience) {
-		return errors.New("invalid or conflicting exec_policy turn_identity_audience")
+		return RuntimeConfigError("invalid or conflicting exec_policy turn_identity_audience")
 	}
 	if p.RunnerBridge == conflictingRequirement {
-		return errors.New("conflicting exec_policy runner_bridge requirements")
+		return RuntimeConfigError("conflicting exec_policy runner_bridge requirements")
 	}
 	if p.RunnerBridge != "" && !runnerSelector.MatchString(p.RunnerBridge) {
-		return errors.New("invalid exec_policy runner_bridge")
+		return RuntimeConfigError("invalid exec_policy runner_bridge")
 	}
 	if p.SandboxMode != "" && p.SandboxMode != "bwrap" {
-		return errors.New("invalid exec_policy sandbox_mode")
+		return RuntimeConfigError("invalid exec_policy sandbox_mode")
 	}
 	if p.EnvMode != "" && p.EnvMode != "allowlist" {
-		return errors.New("invalid exec_policy env_mode")
+		return RuntimeConfigError("invalid exec_policy env_mode")
 	}
 	if len(p.EnvAllowlist) > 128 || len(p.EnvSet) > 128 {
-		return errors.New("too many exec_policy variables")
+		return RuntimeConfigError("too many exec_policy variables")
 	}
 	for _, k := range p.EnvAllowlist {
 		if !safeEnvName(k) {
-			return errors.New("invalid or reserved env_allowlist name")
+			return RuntimeConfigError("invalid or reserved env_allowlist name")
 		}
 	}
 	for k, v := range p.EnvSet {
 		if !safeEnvName(k) || runtimePath(strings.ToUpper(k)) {
-			return errors.New("invalid or reserved env_set name")
+			return RuntimeConfigError("invalid or reserved env_set name")
 		}
 		if len(v) > 4096 || strings.ContainsAny(v, "\x00\r\n") || !utf8.ValidString(v) {
-			return errors.New("invalid env_set value")
+			return RuntimeConfigError("invalid env_set value")
 		}
 	}
 	return nil

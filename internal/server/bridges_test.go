@@ -106,3 +106,27 @@ func TestCreateWorkerWithProjectRunner(t *testing.T) {
 		body[key] = prev
 	}
 }
+
+func TestOperatorPolicies(t *testing.T) {
+	f := setup(t, nil, "")
+	op := fakeAdapter{f.s.OperatorHandler(), ""}
+	must(t, f.store.CreateBridgePairing("hash", model.BridgePairing{Name: "Test", AllowedMode: "runner"}))
+	id, err := f.store.RedeemBridgePairing("hash", "runner", "key")
+	must(t, err)
+	path := "/ops/bridges/" + id
+	op.expect(t, "PATCH", path, response{"policy": response{"max_turns": -1}}, 400)
+	op.expect(t, "PATCH", path, response{"policy": response{"max_turns": 3}}, 200)
+	eq(t, decodeResponse[struct{ Bridge model.AgentBridge }](t, op.expect(t, "GET", path, nil, 200)).Bridge.Policy.MaxTurns, 3)
+	p, _, err := f.store.CreateProject(model.Project{Name: "Test", WorkspacePath: t.TempDir()})
+	must(t, err)
+	path = "/ops/projects/" + p.ID
+	for _, bad := range []response{{}, {"name": "other"}, {"approval_mode": "auto_all", "exec_policy": nil}, {"exec_policy": response{"unknown": true}}, {"exec_policy": response{"sandbox_mode": "invalid"}}} {
+		op.expect(t, "PATCH", path, bad, 400)
+	}
+	op.expect(t, "PATCH", path, response{"exec_policy": response{"runner_bridge": "test"}}, 200)
+	eq(t, decodeResponse[struct{ Project model.Project }](t, op.expect(t, "GET", path, nil, 200)).Project.ExecPolicy.RunnerBridge, "test")
+	op.expect(t, "PATCH", path, response{"exec_policy": nil}, 200)
+	got, err := f.store.GetProject(p.ID)
+	must(t, err)
+	eq(t, got.ExecPolicy == nil, true)
+}

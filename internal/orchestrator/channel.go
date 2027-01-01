@@ -117,6 +117,58 @@ func (o *Orchestrator) channelMessageActiveLocked(thread, binding, message strin
 		slices.Contains(s.active.steeredMessageIDs, message)
 }
 
+// Only permanent admission failures retire a durable input. Guard pauses
+// leave it queued for ResumeGuard, and transient failures allow a retry.
+func channelStartFailure(err error) string {
+	var configErr model.RuntimeConfigError
+	if err == nil {
+		return ""
+	}
+	if errors.As(err, &configErr) {
+		return configErr.Error()
+	}
+	for _, cause := range []error{ErrBridgeRuntime, ErrDriverUnavailable, ErrInvalidEffort, ErrWorktreeCleaned, ErrInvalidWorkerRepo, ErrInvalidWorkspaceMode, ErrInvalidMode} {
+		if errors.Is(err, cause) {
+			return cause.Error()
+		}
+	}
+	return ""
+}
+
+func (o *Orchestrator) failChannelStartLocked(t *model.Thread, in turnInput, err error) error {
+	reason := channelStartFailure(err)
+	if reason == "" || !in.origin.FromChat() || len(in.queueIDs) == 0 || in.requestID != "" {
+		return err
+	}
+	if o.closed {
+		return ErrClosed
+	}
+	input := turnInputMessage(t, in)
+	failed, recorded, saveErr := o.store.CreateChannelTurn(model.Message{
+		ThreadID: t.ID, Role: "assistant", Status: "error", ChannelOrigin: in.origin.Inherit(), Cause: in.cause,
+		Content: "Channel turn could not start: " + reason,
+	}, &input, in.queueIDs, nil)
+	if saveErr != nil {
+		return saveErr
+	}
+	logTurnError(t.ID, "channel turn could not start", err)
+	o.publishRecordedInput(t, in, recorded)
+	o.bus.Publish("message.created", map[string]any{"project_id": t.ProjectID, "thread_id": t.ID, "message": failed})
+	o.publishQueueLocked(t)
+	return nil
+}
+
+func channelScheduleError(thread string, err error) error {
+	if err == nil || errors.Is(err, ErrGuardPaused) {
+		return nil
+	}
+	logTurnError(thread, "schedule accepted channel event", err)
+	if channelStartFailure(err) != "" {
+		return nil
+	}
+	return model.ErrChannelUnavailable
+}
+
 func (o *Orchestrator) ReceiveChannelEvent(ctx context.Context, adapter string, event model.ChannelEvent) (model.ChannelResult, error) {
 	o.mu.Lock()
 	if o.closed {
@@ -133,12 +185,10 @@ func (o *Orchestrator) ReceiveChannelEvent(ctx context.Context, adapter string, 
 		defer o.mu.Unlock()
 		t, e := o.store.GetThread(r.ThreadID)
 		if e != nil {
-			return r, e
+			return r, model.ErrChannelUnavailable
 		}
 		if t != nil && t.Status != "resolved" {
-			if err := o.replayChannelHeadLocked(t); err != nil {
-				return r, model.ErrChannelUnavailable
-			}
+			return r, channelScheduleError(t.ID, o.replayChannelHeadLocked(t))
 		}
 		return r, nil
 	}
@@ -149,7 +199,7 @@ func (o *Orchestrator) ReceiveChannelEvent(ctx context.Context, adapter string, 
 	thread, err := o.requireThreadLocked(r.ThreadID)
 	if err != nil {
 		o.mu.Unlock()
-		return r, err
+		return r, model.ErrChannelUnavailable
 	}
 	if r.DismissedChoice != nil {
 		o.publishChoice(r.DismissedChoice)
@@ -184,11 +234,7 @@ func (o *Orchestrator) ReceiveChannelEvent(ctx context.Context, adapter string, 
 		o.pruneLocked(thread.ID, s)
 		o.mu.Unlock()
 	}
-	if err != nil {
-		logTurnError(thread.ID, "schedule accepted channel event", err)
-		return r, model.ErrChannelUnavailable
-	}
-	return r, nil
+	return r, channelScheduleError(thread.ID, err)
 }
 
 // A steer may redirect the running turn's next reply. Allow it only when:

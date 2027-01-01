@@ -70,6 +70,20 @@ func (m ModelOption) MatchesID(target string) bool {
 	return false
 }
 
+// BridgeEffortModels preserves grouped variants omitted from the flat model list.
+func BridgeEffortModels(models []ModelOption) map[string]map[string]string {
+	var groups map[string]map[string]string
+	for _, m := range models {
+		if m.ID != "" && len(m.EffortModels) > 0 {
+			if groups == nil {
+				groups = make(map[string]map[string]string)
+			}
+			groups[m.ID] = maps.Clone(m.EffortModels)
+		}
+	}
+	return groups
+}
+
 type DriverOption struct {
 	CatalogCold     bool          `json:"-"` // No authoritative local model listing yet.
 	ReadOnlySandbox string        `json:"read_only_sandbox,omitempty"`

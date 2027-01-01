@@ -324,6 +324,17 @@ func TestChannelAutoBindRunningMode(t *testing.T) {
 	op.expect(t, "PUT", path, policy, 200)
 	eq(t, modes().RunningMode, "queue")
 	eq(t, modes().TopicMode, "shared")
+	for _, mode := range []any{nil, "invalid", "legacy"} {
+		policy["outbound_mode"] = mode
+		op.expect(t, "PUT", path, policy, 400)
+	}
+	policy["outbound_mode"] = "explicit"
+	policy["exec_policy"] = response{"sandbox_mode": "unknown"}
+	op.expect(t, "PUT", path, policy, 400)
+	policy["exec_policy"] = response{"runner_bridge": "isolated"}
+	op.expect(t, "PUT", "/ops/channel-autobind/mock", policy, 200)
+	eq(t, modes().OutboundMode, "explicit")
+	eq(t, modes().ExecPolicy.RunnerBridge, "isolated")
 	policy["topic_mode"] = "per_topic"
 	policy["running_mode"] = "steer"
 	op.expect(t, "PUT", path, policy, 200)
@@ -426,5 +437,61 @@ func TestExplicitOutboundOwner(t *testing.T) {
 	f.raw("POST", alerts+"/"+list[0].ID+"/ack", strings.NewReader("{}"), headers, 200)
 	if len(read()) != 0 {
 		t.Fatal("alert still open")
+	}
+}
+
+func TestChannelSchedulingAck(t *testing.T) {
+	f := setup(t, nil, "")
+	p, c, err := f.store.CreateProject(model.Project{Name: "Fixture", WorkspacePath: t.TempDir(), CoordinatorDriver: "agy", CoordinatorModel: "missing"})
+	must(t, err)
+	must(t, f.store.CreateBridgePairing("runner", model.BridgePairing{Name: "Device", AllowedMode: "runner"}))
+	id, err := f.store.RedeemBridgePairing("runner", "runner", "key")
+	must(t, err)
+	_, err = f.store.ConnectBridge(id, "test", model.BridgeCapabilities{SupportsCoordinator: true, SupportsExecPolicy: true, SupportsLocalWorkspace: true})
+	must(t, err)
+	b, err := f.s.orch.BindChannel(model.ChannelBinding{AdapterID: "mock", ProjectID: p.ID, ThreadID: c.ID, ConversationID: "room", ConversationKind: "group", OutboundMode: "explicit", ExecPolicy: &model.ExecutionPolicy{RunnerBridge: id}}, true)
+	must(t, err)
+	adapter := fakeAdapter{f.s.ChannelHandler(map[string]string{"mock": "token"}), "token"}
+	post := func(id string, code int) string {
+		e := model.ChannelEvent{EventID: id, MessageIDs: []string{id}, ReplyToID: id, Conversation: model.ChannelConversation{Kind: "group", ID: "room"}, Sender: model.ChannelSender{ID: "member", Tenant: "internal"}, Text: "Start"}
+		data := adapter.expect(t, "POST", "/channel/v1/events", e, code)
+		if code != 200 {
+			return ""
+		}
+		return decodeResponse[model.ChannelResult](t, data).Status
+	}
+	queue := func(n int) { q, err := f.store.ListQueuedTurns(c.ID); must(t, err); eq(t, len(q), n) }
+	conn, err := sql.Open("sqlite", f.cfg.DBPath)
+	must(t, err)
+	defer conn.Close()
+	_, err = conn.Exec("CREATE TRIGGER fail_alert BEFORE INSERT ON channel_ops_alerts BEGIN SELECT RAISE(ABORT,'storage unavailable'); END")
+	must(t, err)
+	post("first", 503)
+	queue(1)
+	_, err = conn.Exec("DROP TRIGGER fail_alert")
+	must(t, err)
+	eq(t, post("first", 200), "duplicate")
+	queue(0)
+	eq(t, post("second", 200), "accepted")
+	eq(t, post("second", 200), "duplicate")
+	queue(0)
+	alerts, err := f.store.ListChannelOpsAlerts(p.ID, true)
+	must(t, err)
+	eq(t, len(alerts), 2)
+	eq(t, alerts[0].Kind, "turn_failed")
+	messages, err := f.store.ListMessages(c.ID, 10)
+	must(t, err)
+	eq(t, len(messages), 4)
+	eq(t, messages[3].Status, "error")
+	if !strings.Contains(messages[3].Content, "not advertised") {
+		t.Fatal(messages[3].Content)
+	}
+	must(t, f.s.orch.PatchChannel(p.ID, b.ID, model.ChannelBindingPatch{ExecPolicy: &model.ExecutionPolicy{}}))
+	eq(t, post("third", 200), "accepted")
+	select {
+	case <-f.run.started:
+		f.run.finish <- "Done"
+	case <-time.After(5 * time.Second):
+		t.Fatal("queue wedged")
 	}
 }

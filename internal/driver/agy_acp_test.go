@@ -425,6 +425,7 @@ echo '{"id":"x","method":"session/request_permission","params":{"sessionId":"sam
 read_frame grant
 echo '{"id":"y","method":"session/request_permission","params":{"sessionId":"sample","toolCall":{"name":"run_command"},"options":[{"optionId":"yes","kind":"allow_once"},{"optionId":"no","kind":"reject_once"}]}}'
 read_frame deny
+text 1 "I can still answer."
 finish 10
 `)
 	runTurn(t, d, req)
@@ -580,5 +581,37 @@ fi
 				t.Fatal("missing first retry")
 			}
 		})
+	}
+}
+
+func TestAgyACPRejectionsPerSteer(t *testing.T) {
+	a := &agyACP{pending: &agyCorrection{answer: make(chan error, 1)}}
+	a.emit = func(model.DriverEvent) {}
+	for _, name := range []string{"one", "one", "two", "three", "four", "five", "six"} {
+		a.recordRejection(name)
+	}
+	if a.rejectedCount != 7 || !slices.Equal(a.rejectedTools, []string{"one", "two", "three", "four", "five"}) {
+		t.Fatal(a.rejectedCount, a.rejectedTools)
+	}
+	a.accept()
+	if a.rejectedCount != 0 || len(a.rejectedTools) != 0 {
+		t.Fatal(a.rejectedCount, a.rejectedTools)
+	}
+}
+
+func TestAgyACPRestrictedEmptyReply(t *testing.T) {
+	for _, deny := range []bool{true, false} {
+		req := fixtureRequest(t)
+		script := "read_frame prompt\n"
+		if deny {
+			script += `echo '{"id":"y","method":"session/request_permission","params":{"sessionId":"sample","toolCall":{"name":"run_command"},"options":[{"optionId":"no","kind":"reject_once"}]}}'
+read_frame deny
+`
+		}
+		d := fakeAgyACP(t, req, script+"text 1 '  '\nfinish 10")
+		err := d.RunTurn(t.Context(), req, func(model.DriverEvent) {})
+		if deny && (err == nil || !strings.Contains(err.Error(), "restricted mode") || !strings.Contains(err.Error(), "run_command")) || !deny && err != nil {
+			t.Fatal(deny, err)
+		}
 	}
 }

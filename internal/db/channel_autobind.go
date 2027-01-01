@@ -34,6 +34,15 @@ func migrateAutoBind(tx *sql.Tx) error {
 	return err
 }
 
+const autoBindPolicyVersion = 58
+
+func migrateAutoBindPolicy(tx *sql.Tx) error {
+	if err := addColumn(tx, "channel_autobind_policies", "outbound_mode", "TEXT NOT NULL DEFAULT '' CHECK(outbound_mode IN ('','default','explicit'))"); err != nil {
+		return err
+	}
+	return addColumn(tx, "channel_autobind_policies", "exec_policy_json", "TEXT NOT NULL DEFAULT ''")
+}
+
 func (d *Database) AutoBindPolicy(adapter string) (*model.AutoBindPolicy, error) {
 	d.mu.Lock()
 	defer d.mu.Unlock()
@@ -42,10 +51,10 @@ func (d *Database) AutoBindPolicy(adapter string) (*model.AutoBindPolicy, error)
 
 func autoBindPolicy(q queryer, adapter string) (*model.AutoBindPolicy, error) {
 	var p model.AutoBindPolicy
-	var tenants, owners string
-	err := q.QueryRow(`SELECT template_project,name,owner_ids,tenant_keys,hourly_limit,reset_session,running_mode,topic_mode
+	var tenants, owners, policy string
+	err := q.QueryRow(`SELECT template_project,name,owner_ids,tenant_keys,hourly_limit,reset_session,running_mode,topic_mode,outbound_mode,exec_policy_json
  FROM channel_autobind_policies WHERE adapter_id=?`, adapter).Scan(
-		&p.TemplateProject, &p.Name, &owners, &tenants, &p.HourlyLimit, &p.ResetSession, &p.RunningMode, &p.TopicMode)
+		&p.TemplateProject, &p.Name, &owners, &tenants, &p.HourlyLimit, &p.ResetSession, &p.RunningMode, &p.TopicMode, &p.OutboundMode, &policy)
 	if errors.Is(err, sql.ErrNoRows) {
 		return nil, nil
 	}
@@ -56,6 +65,9 @@ func autoBindPolicy(q queryer, adapter string) (*model.AutoBindPolicy, error) {
 		return nil, err
 	}
 	if err = json.Unmarshal([]byte(tenants), &p.TenantKeys); err != nil {
+		return nil, err
+	}
+	if p.ExecPolicy, err = decodeExecPolicy(policy); err != nil {
 		return nil, err
 	}
 	p.RunningMode = defaultString(p.RunningMode, "queue")
@@ -71,6 +83,15 @@ func (d *Database) SetAutoBindPolicy(adapter string, p *model.AutoBindPolicy) er
 	if p == nil {
 		_, err := d.conn.Exec("DELETE FROM channel_autobind_policies WHERE adapter_id=?", adapter)
 		return err
+	}
+	switch p.OutboundMode {
+	case "", "default", "explicit":
+	default:
+		return fmt.Errorf("%w: outbound_mode must be default or explicit", model.ErrChannelInput)
+	}
+	policy, _, err := encodeExecPolicy(p.ExecPolicy)
+	if err != nil {
+		return fmt.Errorf("%w: %v", model.ErrChannelInput, err)
 	}
 	topicMode := defaultString(p.TopicMode, "shared")
 	if topicMode != "shared" && !routesTopics(topicMode) {
@@ -102,12 +123,13 @@ func (d *Database) SetAutoBindPolicy(adapter string, p *model.AutoBindPolicy) er
 	}
 	owners, _ := json.Marshal(nonNil(p.OwnerIDs))
 	tenants, _ := json.Marshal(p.TenantKeys)
-	_, err = d.conn.Exec(`INSERT INTO channel_autobind_policies(adapter_id,template_project,name,owner_ids,tenant_keys,hourly_limit,reset_session,revision,running_mode,topic_mode)
- VALUES(?,?,?,?,?,?,?,?,?,?) ON CONFLICT(adapter_id) DO UPDATE SET
+	_, err = d.conn.Exec(`INSERT INTO channel_autobind_policies(adapter_id,template_project,name,owner_ids,tenant_keys,hourly_limit,reset_session,revision,running_mode,topic_mode,outbound_mode,exec_policy_json)
+ VALUES(?,?,?,?,?,?,?,?,?,?,?,?) ON CONFLICT(adapter_id) DO UPDATE SET
  template_project=excluded.template_project,name=excluded.name,owner_ids=excluded.owner_ids,
  tenant_keys=excluded.tenant_keys,hourly_limit=excluded.hourly_limit,reset_session=excluded.reset_session,
- revision=excluded.revision,running_mode=excluded.running_mode,topic_mode=excluded.topic_mode`,
-		adapter, p.TemplateProject, p.Name, string(owners), string(tenants), p.HourlyLimit, p.ResetSession, newID("policy"), runningMode, topicMode)
+ revision=excluded.revision,running_mode=excluded.running_mode,topic_mode=excluded.topic_mode,
+ outbound_mode=excluded.outbound_mode,exec_policy_json=excluded.exec_policy_json`,
+		adapter, p.TemplateProject, p.Name, string(owners), string(tenants), p.HourlyLimit, p.ResetSession, newID("policy"), runningMode, topicMode, p.OutboundMode, policy)
 	return err
 }
 
@@ -197,7 +219,12 @@ func resolveChannelConversation(tx *sql.Tx, adapter string, chat model.ChannelCo
 			return result, err
 		}
 	}
+	outbound := p.OutboundMode
+	if outbound == "default" {
+		outbound = "legacy" // Schema 57 binding spelling for automatic delivery.
+	}
 	b, reset, err := createChannelBinding(tx, model.ChannelBinding{
+		OutboundMode: outbound, ExecPolicy: p.ExecPolicy,
 		ProjectID: project.ID, ThreadID: coord.ID, AdapterID: adapter, ConversationID: chat.ID,
 		ConversationKind: "direct", OwnerIDs: p.OwnerIDs, TopicMode: p.TopicMode, RunningMode: p.RunningMode,
 	}, p.ResetSession)

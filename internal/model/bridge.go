@@ -10,12 +10,14 @@ type BridgePolicy struct {
 	AllowUnrestricted bool     `json:"allow_unrestricted,omitempty"`
 }
 type BridgeDriverCapability struct {
-	PersistentSession bool     `json:"persistent_session,omitempty"`
-	Name              string   `json:"name"`
-	Version           string   `json:"version"`
-	LoggedIn          bool     `json:"logged_in"`
-	Models            []string `json:"models"`
-	Efforts           []string `json:"efforts"`
+	// Canonical model ID -> effort -> exact model ID from the runner catalog.
+	EffortModels      map[string]map[string]string `json:"effort_models,omitempty"`
+	PersistentSession bool                         `json:"persistent_session,omitempty"`
+	Name              string                       `json:"name"`
+	Version           string                       `json:"version"`
+	LoggedIn          bool                         `json:"logged_in"`
+	Models            []string                     `json:"models"`
+	Efforts           []string                     `json:"efforts"`
 }
 type BridgeCapabilities struct {
 	SupportsTurnIdentity   bool                     `json:"turn_identity,omitempty"`
@@ -44,12 +46,46 @@ func (c BridgeCapabilities) CanResume(driver string) bool {
 }
 
 func (c BridgeCapabilities) Supports(driver, modelName, effort string) bool {
+	_, _, ok := c.Runtime(driver, modelName, effort)
+	return ok
+}
+
+// Runtime validates the exact pair that will be put on the wire. A canonical
+// ID selects the group, while a noncanonical variant fixes its effort.
+func (c BridgeCapabilities) Runtime(driver, modelName, effort string) (string, string, bool) {
 	for _, d := range c.Drivers {
-		if d.Name == driver && d.LoggedIn && (modelName == "" || slices.Contains(d.Models, modelName)) && (effort == "" || slices.Contains(d.Efforts, effort)) {
-			return true
+		if d.Name != driver || !d.LoggedIn {
+			continue
 		}
+		if driver == "agy" && modelName != "" {
+			if !slices.Contains(d.Models, modelName) {
+				var canonical, tier string
+				for group, variants := range d.EffortModels {
+					for level, id := range variants {
+						if id != modelName {
+							continue
+						}
+						if canonical != "" || group == "" || level == "" || effort != "" && effort != level {
+							return "", "", false
+						}
+						canonical, tier = group, level
+					}
+				}
+				if canonical == "" {
+					return "", "", false
+				}
+				modelName, effort = canonical, tier
+			}
+			if variants, ok := d.EffortModels[modelName]; ok && effort != "" && variants[effort] == "" {
+				return "", "", false
+			}
+		}
+		if (modelName == "" || slices.Contains(d.Models, modelName)) && (effort == "" || slices.Contains(d.Efforts, effort)) {
+			return modelName, effort, true
+		}
+		return "", "", false
 	}
-	return false
+	return "", "", false
 }
 
 type AgentBridge struct {

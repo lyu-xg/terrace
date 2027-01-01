@@ -4,6 +4,13 @@ This changelog follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) 
 
 ## [Unreleased]
 
+## [1.5.20] - 2027-01-02
+
+### Fixed
+
+- **Choice & approval cards stay above post-steer replies**: Native soft steer (including auto soft-steered choice answers) now preserves a completed pre-steer assistant anchor row inside the split transaction and repoints pre-steer `thread_requests.source_message_id` to that anchor, preventing answered choice/approval cards from rendering underneath subsequent replies (#246).
+- **Detached restart & frontend race protection**: Persisted `RequestAnchors` atomically in detached split state for restart recovery (`needs_user` and final summary updates), unified `turnOwnsRequest` across channel fallback and worker clarifications, and added per-thread `splitAnchors` guards on the web client across choices, approvals, and `pending_request` updates (#246).
+
 ## [1.5.19] - 2027-01-01
 
 ### Added

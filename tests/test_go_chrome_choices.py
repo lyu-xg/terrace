@@ -18,6 +18,43 @@ class GoChromeChoicesTest(GoChromeTest):
     async def test_choice_mobile(self):
         await self.verify_choices(390, 844, mobile=True)
 
+    async def test_choice_anchor_across_two_native_steers(self):
+        pi = self.root / "missing-pi"
+        pi.write_text((Path(__file__).parent / "fixtures/pi_choice_steer.py").read_text())
+        pi.chmod(0o700)
+        workspace = self.scan / "report"
+        workspace.mkdir()
+        project = self.api("/api/projects", "POST", {
+            "name": "Report", "workspace_path": str(workspace), "coordinator_driver": "pi",
+        })
+        thread = project["coordinator"]["id"]
+        path = f"/api/threads/{thread}"
+        await self.open(thread=thread)
+        self.api(path + "/messages", "POST", {"content": "Prepare report"})
+        await self.wait("q('.is-streaming .activity-fold')")
+        self.api(path + "/messages", "POST", {"content": "Keep it brief", "mode": "steer"})
+        await self.wait("q('.msg-wrap:not(.is-streaming) .choice-option')")
+        await self.click('.choice-option[data-option-id="opt_2"]')
+        rows = """[...document.querySelectorAll('#message-list .msg-wrap')].map(row => [
+            row.querySelector('.msg-bubble')?.textContent.trim() ?? null,
+            row.querySelector('.choice-card')?.dataset.state ?? null,
+        ])"""
+        for mobile in (False, True):
+            if mobile:
+                await self.cdp.set_viewport(390, 844, mobile=True)
+                await self.cdp.reload()
+            # A warm boot can paint cached messages before loading the cards.
+            await self.wait("q('#conn-dot.ok') && q('.choice-card[data-state=completed]') && !q('.msg-wrap.is-streaming') && "
+                            "q('#message-list').innerText.includes('Table ready.')")
+            self.assertEqual(await self.cdp.eval_js(rows), [
+                ["Prepare report", None], [None, "completed"], ["Keep it brief", None], ["Table ready.", None],
+            ])
+        detail = self.api(path)
+        _, anchor, _, answer, reply = detail["messages"]
+        self.assertEqual(detail["choices"][0]["source_message_id"], anchor["id"])
+        self.assertEqual(answer["choice_request_id"], detail["choices"][0]["id"])
+        self.assertNotEqual(anchor["id"], reply["id"])
+
     async def test_legacy_choice_search_and_reply(self):
         (self.root / "choice-mode").touch()
         thread = self.new_project("Report format")["coordinator"]["id"]

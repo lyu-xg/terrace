@@ -1,3 +1,4 @@
+import { retainPendingAnchor } from "./choices.js";
 import { state, $, escHtml, tr, conversationPanes, paneForThread, isDiffModalOpen } from "./state.js";
 import { isThreadRunning } from "./thread-status.js";
 import { toast } from "./markdown.js";
@@ -204,7 +205,7 @@ import { renderWorkerGitBar, scheduleWorkerDiffStat } from "./git-bar.js";
       if (result.thread) {
         const index = state.threads.findIndex((thread) => thread.id === t.id);
         if (index >= 0 && state.threads[index].updated_at <= result.thread.updated_at) {
-          state.threads[index] = result.thread;
+          state.threads[index] = retainPendingAnchor(result.thread);
           syncActiveProjectSnapshot();
         }
         const pane = paneForThread(t.id);

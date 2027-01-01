@@ -221,7 +221,7 @@ func (o *Orchestrator) signalWorker(ctx context.Context, thread *model.Thread, s
 		}
 		// Keep independent channel deliveries isolated. A local follow-up
 		// may replace a parent handoff, but cannot finish it by saying done.
-		if request != nil && request.Status == "pending" && request.SourceMessageID != turn.live.ID &&
+		if request != nil && request.Status == "pending" && !turnOwnsRequest(turn, request) &&
 			request.ID != turn.input.dependencyID && (!request.PendingCoordinatorHandoff() ||
 			!request.ChannelOrigin.SameRequest(turn.input.origin)) {
 			return nil, model.ErrRequestUnavailable
@@ -249,7 +249,7 @@ func (o *Orchestrator) signalWorker(ctx context.Context, thread *model.Thread, s
 		}
 	} else {
 		if status == "done" && request != nil && request.Owner != "user" && request.Status == "pending" &&
-			(request.ID == turn.input.dependencyID || (request.Kind != "authorization" && request.SourceMessageID == turn.live.ID)) {
+			(request.ID == turn.input.dependencyID || (request.Kind != "authorization" && turnOwnsRequest(turn, request))) {
 			if _, err := o.store.FinishPendingRequest(fresh.ID, request.ID, "completed", "running", summary); err != nil {
 				return nil, err
 			}

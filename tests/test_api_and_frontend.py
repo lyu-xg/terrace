@@ -6001,7 +6001,7 @@ const helpers = [
   "parseWorkerReport", "pendingUserRequest", "needsUserInput", "snapshotMessageState", "mergeLiveSuffix", "retainLoadedToolCalls", "reconcileMessageOrder", "mergeThreadMessages", "ensureLiveMessage", "toolCallsCount", "isIntermediateCheckin", "isHiddenApprovalWakeupMsg", "isBackgroundActivityMsg",
   "getThreadLookup", "visibleMessageContent", "isHiddenTimelineMessage", "visibleTimelineMessages", "isPublicCommentary",
   "completedChoiceAnswer", "choiceAnswerFor", "activeConversationMessages", "visibleChoiceSourceIds",
-  "isSilentPolicyApproval", "messageApprovals", "messageChoices", "rememberChoice", "choiceSignature", "forgetChoices", "timelineMessageContext", "groupTimelineItems", "firstUnreadMessage", "isUnreadMessage", "shouldShowReadDivider",
+  "isSilentPolicyApproval", "messageApprovals", "messageChoices", "rememberChoice", "retainSplitAnchor", "choiceSignature", "forgetChoices", "timelineMessageContext", "groupTimelineItems", "firstUnreadMessage", "isUnreadMessage", "shouldShowReadDivider",
   "partitionWorkerThreads", "normalizeCoordRunningMode", "effectiveCoordRunningMode",
   "isCoordinatorSteerDefault", "composerRunningSendMode", "composerShortcut", "renderPressureBanner", "renderComposerQueue",
   "isAtMessageBottom",
@@ -6027,7 +6027,7 @@ vm.runInNewContext(fs.readFileSync("static/code-highlight.js", "utf8"), { window
 vm.runInNewContext(code, {
   window: previewWindow,
   module: mod, state, tr, TextEncoder, TextDecoder, liveContentSizes, localStorage, approvalsByThread, pendingProjectCoordModes,
-  choicesByThread: new Map(), choiceDrafts: new Map(), inFlightChoices: new Set(),
+  choicesByThread: new Map(), splitAnchors: new Map(), choiceDrafts: new Map(), inFlightChoices: new Set(),
   Date: Object.assign(function (...args) { return args.length ? new Date(...args) : new Date(browserNow); }, { now: () => ++now, parse: Date.parse }),
   $: (id) => nodes[id],
   getActiveThread: () => state.threads[0],
@@ -12431,6 +12431,130 @@ const mkMsg = (i) => ({
 });
 
 """ + checks)
+
+    def test_split_anchor_survives_late_post_snapshot_and_pending_updates(self) -> None:
+        self.run_history_node(r"""
+const { readPaneThread, choicesByThread, approvalsByThread } = win.helpers;
+conversationPanes.coordinator = {name: "coordinator", scrollByThread: new Map(), root: makeNode(), el: sandbox.document.getElementById};
+sandbox.document.documentElement = makeNode("html");
+sandbox.WebSocket = class { static OPEN = 1; };
+sandbox.setInterval = sandbox.setTimeout = () => 0;
+sandbox.CSS = {escape: id => id};
+const tid = "thr_hist";
+const pane = {activeThreadId: tid, selectSeq: 1};
+const thread = {id: tid, role: "coordinator", status: "running", is_running: true};
+const live = {...mkMsg(1), id: "live", status: "streaming"};
+const before = {...mkMsg(1), id: "before"};
+const reply = {...live, created_at: mkMsg(3).created_at};
+const card = (id, source = live.id) => ({id, thread_id: tid, source_message_id: source});
+const choice = source => ({...card("choice", source), status: "pending", choice: {}});
+const approval = source => card("approval", source);
+const pending = () => ({...approval(), status: "pending", approval: approval()});
+const snapshot = source => ({thread: {...thread, pending_request: pending()},
+  choices: [choice(source)], approvals: [approval(source)], messages: source === before.id ? [before, reply] : [live]});
+connectWs();
+const emit = (type, data) => state.ws.onmessage({data: JSON.stringify({type, data: {thread_id: tid, ...data}})});
+const split = () => emit("message.split", {message: reply, before, request_ids: ["choice", "approval"]});
+function load(source) {
+  sandbox.fetch = async () => ({ok: true, json: async () => snapshot(source)});
+  return readPaneThread(pane, tid, 1, state.threads[0]);
+}
+function checkCards() {
+  assert.equal(choicesByThread.get(tid).get("choice").source_message_id, before.id);
+  assert.equal(approvalsByThread.get(tid).get("approval").source_message_id, before.id);
+}
+function checkPending() {
+  const request = state.threads[0].pending_request;
+  assert.equal(request.source_message_id, before.id);
+  assert.equal(request.approval.source_message_id, before.id);
+}
+(async () => {
+  // GET already sees the split. A later POST still names the live row.
+  state.threads = [thread];
+  await load(before.id);
+  split();
+  applyChoiceUpdate({...choice(), status: "completed"});
+  rememberApproval({...approval(), decision: "denied"});
+  checkCards();
+  forgetThread(tid);
+  rememberChoice(choice());
+  assert.equal(choicesByThread.get(tid).get("choice").source_message_id, live.id);
+  forgetThread(tid);
+
+  // The split arrives while the first GET is still in flight.
+  state.threads = [thread];
+  const loading = load(live.id);
+  split();
+  await loading;
+  checkCards();
+  checkPending();
+  emit("thread.updated", {thread: {...thread, title: "updated", pending_request: pending()}});
+  assert.equal(state.threads[0].title, "updated");
+  checkPending();
+  rememberChoice(choice("unrelated"));
+  assert.equal(choicesByThread.get(tid).get("choice").source_message_id, "unrelated");
+})().catch(err => {console.error(err); process.exitCode = 1;});
+""")
+
+    def test_ws_steer_keeps_choice_and_approval_cards_before_reply(self) -> None:
+        self.run_history_node(r"""
+const tid = "thr_hist";
+sandbox.document.documentElement = makeNode("html");
+sandbox.WebSocket = class { static OPEN = 1; };
+sandbox.setInterval = sandbox.setTimeout = () => 0;
+sandbox.CSS = {escape: id => id};
+sandbox.fetch = async () => ({ok: true, json: async () => ({projects: []})});
+const pane = conversationPanes.coordinator = {name: "coordinator", root: makeNode(), activeThreadId: tid,
+  el: sandbox.document.getElementById, readVisit: {}, stickToBottom: true};
+const list = pane.el("message-list");
+const rows = () => list.children.filter(el => el.classList.contains("msg-wrap"));
+const child = (row, cls) => row.children.find(el => el.classList.contains(cls));
+const live = {...mkMsg(1), id: "live", status: "streaming", author_label: "agy:", content: ""};
+const before = {...live, id: "before", status: "done"};
+const answer = {...mkMsg(2), content: "Table", choice_request_id: "format"};
+const reply = {...live, created_at: mkMsg(3).created_at};
+const choice = {id: "format", thread_id: tid, source_message_id: live.id, status: "completed",
+  question: "Format?", resolution_summary: answer.content, choice: {answer: {other_text: answer.content}}};
+const approval = {id: "check", thread_id: tid, source_message_id: live.id, decision: "denied",
+  action: "Check", target: "fixture"};
+const split = {message: reply, before, after_id: answer.id, request_ids: [choice.id, approval.id]};
+state.threads = [{id: tid, role: "coordinator", status: "running"}];
+state.loadedThreads.add(tid);
+state.messagesByThread[tid] = [live];
+connectWs();
+const emit = (type, data) => state.ws.onmessage({data: JSON.stringify({type, data: {thread_id: tid, ...data}})});
+rememberChoice({...choice});
+rememberApproval({...approval});
+emit("message.created", {message: answer});
+assert.deepEqual(rows().map(row => row.dataset.msgId), ["live"]);
+emit("message.split", split);
+function checkCards() {
+  assert.deepEqual(rows().map(row => row.dataset.msgId), ["before", "live"]);
+  const [anchor, tail] = rows();
+  assert.equal(child(anchor, "choice-card").dataset.msgId, answer.id);
+  assert.equal(child(anchor, "approval-card").dataset.approvalId, approval.id);
+  assert.ok(!child(anchor, "msg-bubble") && !child(anchor, "work-live-status"));
+  assert.ok(child(anchor, "msg-meta").classList.contains("is-quiet"));
+  assert.match(child(anchor, "msg-meta").innerHTML, />agy<\/span>/);
+  assert.equal(child(child(anchor, "msg-hover-footer").children[0], "msg-hover-author").textContent, "agy");
+  assert.ok(!child(tail, "choice-card") && !child(tail, "approval-card"));
+}
+checkCards();
+// A late response, a replayed create and patches to either row must not
+// detach the card or turn its answer jump target into a second bubble.
+applyChoiceUpdate(choice);
+rememberApproval(approval);
+emit("message.created", {message: answer});
+emit("message.updated", {message: answer});
+emit("message.updated", {message: {...reply, content: "Working"}});
+emit("message.done", {message: {...reply, status: "done", content: "Table ready."}});
+checkCards();
+assert.match(child(rows()[1], "msg-bubble").innerHTML, /Table ready/);
+applyChoiceUpdate({...choice, id: "later"});
+emit("message.split", split);
+assert.equal(child(rows()[1], "choice-card").dataset.choiceId, "later");
+assert.equal(child(rows()[0], "choice-card").dataset.choiceId, "format");
+""")
 
     def test_assistant_author_labels_in_workspace_and_chat(self) -> None:
         self.run_history_node(r"""

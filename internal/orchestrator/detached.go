@@ -45,7 +45,8 @@ type detachedTurn struct {
 // Persist the context used to resume scheduling and settle the existing
 // transcript. The supervisor gets its separate launch request through stdin.
 type detachedState struct {
-	ExecPolicy *model.ExecutionPolicy `json:"exec_policy,omitempty"`
+	ExecPolicy     *model.ExecutionPolicy `json:"exec_policy,omitempty"`
+	RequestAnchors map[string]string      `json:"request_anchors,omitempty"`
 
 	Scheduled                                                                           model.ScheduledKind  `json:",omitempty"`
 	ScheduleRevision                                                                    int                  `json:",omitempty"`
@@ -308,15 +309,15 @@ func (o *Orchestrator) reattachTurnLocked(record model.DetachedTurn) error {
 		guard: s.Guard, project: thread.ProjectID, catchingUp: record.BridgeID == "",
 		forwarded: forwarded, reason: s.Reason, signal: s.Signal, token: record.Token, requestReopened: s.RequestReopened,
 		readPastReply: s.ReadPastReply, explicitPlan: s.ExplicitPlan, transcriptPrefix: slices.Clone(s.TranscriptPrefix),
-		steeredMessageIDs: s.SteeredMessageIDs,
-		outboundSeenSeq:   s.OutboundSeenSeq, noReply: s.NoReply, channelSent: s.ChannelSent, channelSends: s.ChannelSends,
+		steeredMessageIDs: s.SteeredMessageIDs, requestAnchors: s.RequestAnchors,
+		outboundSeenSeq: s.OutboundSeenSeq, noReply: s.NoReply, channelSent: s.ChannelSent, channelSends: s.ChannelSends,
 		input: turnInput{scheduled: s.Scheduled, scheduleRevision: s.ScheduleRevision, taskAttempt: s.TaskAttempt, origin: s.Origin, cause: s.Cause, peer: s.Peer, prompt: s.Prompt, senderRole: s.SenderRole, hiddenContext: s.HiddenContext,
 			forwardedIntent: s.ForwardedUserIntent, replyTo: s.ReplyTo.Clone(),
 			attachments: s.Attachments, notify: s.Notify, requestID: s.RequestID, requestQuestion: s.RequestQuestion,
 			dependencyID: s.DependencyID, updateIDs: s.UpdateIDs, prefix: s.Prefix, approvalReply: s.ApprovalReply},
 	}
 	// The handoff transaction may have committed just before power loss.
-	if request := thread.PendingRequest; request != nil && request.SourceMessageID == message.ID {
+	if request := thread.PendingRequest; turnOwnsRequest(turn, request) {
 		turn.signal = "blocked"
 		if request.NeedsUserInput() {
 			turn.signal = "needs_user"
@@ -781,6 +782,7 @@ func (o *Orchestrator) checkpointDetachedLocked(thread model.Thread, turn *activ
 		s.Reason = "guardrail"
 	}
 	var splitState detachedState
+	var splitJSON string
 	var name string
 	var payload map[string]any
 	var stopAfterSteer, settledSteer, marked bool
@@ -871,11 +873,12 @@ func (o *Orchestrator) checkpointDetachedLocked(thread model.Thread, turn *activ
 			splitState.TranscriptPrefix = append(slices.Clone(s.TranscriptPrefix), streamed)
 			splitState.Notify = item.NotifyCoordinatorOnDone
 			splitState.ReadPastReply = s.ReadPastReply || (item.SenderRole == "user" && !item.ChannelOrigin.FromChat())
-			data, err := json.Marshal(splitState)
-			if err != nil {
-				return err
+			patch.SplitState = func() (string, error) {
+				splitState.RequestAnchors = turn.splitRequestAnchors(patch.Split)
+				data, err := json.Marshal(splitState)
+				splitJSON = string(data)
+				return splitJSON, err
 			}
-			patch.SplitState = string(data)
 		} else if !softOnly && s.Reason == "" {
 			s.Reason, s.Steers, stopAfterSteer = "steer", []string{event.Steer.ID}, true
 		}
@@ -896,7 +899,7 @@ func (o *Orchestrator) checkpointDetachedLocked(thread model.Thread, turn *activ
 		return err
 	}
 	if delivered != nil && patch.Split.Applied() {
-		s, next.State = splitState, patch.SplitState
+		s, next.State = splitState, splitJSON
 	}
 	d.record, d.snapshot = next, s
 	turn.live = &message

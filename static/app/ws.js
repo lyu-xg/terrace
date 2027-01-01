@@ -1,7 +1,7 @@
 import { chatModeNotifyAttention, chatModeVerifyLiveness } from "./chat-mode.js";
 import { comparisonRows, refreshComparisons, updateComparison } from "./compare.js";
 import { refreshBridges } from "./bridges.js";
-import { applyChoiceUpdate } from "./choices.js";
+import { applyChoiceUpdate, choicesByThread, splitAnchors, retainPendingAnchor } from "./choices.js";
 import {
   API, state, $, tr, findThread, isChatThreadId, localReplyToByMsgId, recentDequeuedRepliesByThread, postSendSyncTimers,
   WS_DEFAULT_PING_INTERVAL_MS, WS_DEFAULT_PONG_TIMEOUT_MS, WS_DEFAULT_POST_SEND_SYNC_MS,
@@ -30,7 +30,7 @@ import {
 import {
   renderSidebarThreads, scheduleRecentThreadsRefresh, refreshRecentThreads, getActiveThread,
 } from "./sidebar-threads.js";
-import { applyApprovalUpdate } from "./approvals.js";
+import { applyApprovalUpdate, approvalsByThread } from "./approvals.js";
 import { renderProjectTokenSummary, renderChatHeader } from "./chat-header.js";
 import { hideDispatchPlanPopoverIf, refreshDispatchPlanPopover } from "./dispatch.js";
 import { syncThreadRefLinks } from "./message-element.js";
@@ -769,6 +769,7 @@ import { invalidateCacheRead, isFresh } from "./freshness.js";
         if (missedEvents) resync();
       }
       if (!data) return;
+      if (data.thread) retainPendingAnchor(data.thread);
       trackCacheEvent(type, data);
       scheduleProjectCountsRefresh(type);
 
@@ -1018,6 +1019,28 @@ import { invalidateCacheRead, isFresh } from "./freshness.js";
     };
   }
 
+  function moveSplitRequests(data) {
+    if (!data.before?.id || !data.request_ids?.length) return false;
+    // A refresh may already include cards issued after this split on
+    // the same live ID. Only move the IDs committed by this transaction.
+    const tid = data.thread_id;
+    let anchors = splitAnchors.get(tid);
+    if (!anchors) splitAnchors.set(tid, anchors = new Map());
+    const pending = findThread(tid)?.pending_request;
+    let changed = false;
+    for (const id of data.request_ids) {
+      anchors.set(id, { from: data.message.id, to: data.before.id });
+      const request = pending?.id === id ? pending : null;
+      for (const card of [choicesByThread.get(tid)?.get(id), approvalsByThread.get(tid)?.get(id),
+          request, request?.approval]) {
+        if (card?.source_message_id !== data.message.id) continue;
+        card.source_message_id = data.before.id;
+        changed = true;
+      }
+    }
+    return changed;
+  }
+
   function applyThreadScopedEvent(type, data) {
     if (data.thread_id) {
       if (type === "queue.updated") {
@@ -1052,12 +1075,17 @@ import { invalidateCacheRead, isFresh } from "./freshness.js";
         // row's place and the live row continues after the input.
         const live = data.message;
         if (!live?.id) return;
+        const movedRequests = moveSplitRequests(data);
         const arr = (state.messagesByThread[data.thread_id] ||= []);
         const liveIdx = arr.findIndex((m) => m.id === live.id);
         // A refresh that already returned the split, or the settled turn, is newer.
         if ((liveIdx >= 0 && (arr[liveIdx].status !== "streaming" ||
               (live.created_at && arr[liveIdx].created_at >= live.created_at))) ||
-            (data.before?.id && arr.some((m) => m.id === data.before.id))) return;
+            (data.before?.id && arr.some((m) => m.id === data.before.id))) {
+          const pane = movedRequests && paneForThread(data.thread_id);
+          if (pane) renderMessages(pane, true);
+          return;
+        }
         // A replay can follow a GET that has already paged past the input.
         // Otherwise its matching message.done would be skipped as too old.
         if (skipOlderReplay(data.thread_id, arr, liveIdx, live)) return;

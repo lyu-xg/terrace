@@ -1,6 +1,7 @@
 package orchestrator
 
 import (
+	"maps"
 	"slices"
 	"strings"
 	"time"
@@ -140,6 +141,19 @@ func (turn *activeTurn) pendingMessageIDs(split *model.SteerSplit, next *model.C
 	return slices.Concat(ids, next.Source.MessageIDs)
 }
 
+// A failed checkpoint must leave the active turn and its prior snapshot intact.
+func (turn *activeTurn) splitRequestAnchors(split *model.SteerSplit) map[string]string {
+	if len(split.RequestIDs) == 0 {
+		return turn.requestAnchors
+	}
+	anchors := make(map[string]string, len(turn.requestAnchors)+len(split.RequestIDs))
+	maps.Copy(anchors, turn.requestAnchors)
+	for _, id := range split.RequestIDs {
+		anchors[id] = split.Before.ID
+	}
+	return anchors
+}
+
 // applySteerSplitLocked points the turn at its moved live row and tells
 // viewers to place the finished part before the input and the live row after.
 // It reports whether the store moved the live row.
@@ -163,6 +177,14 @@ func (o *Orchestrator) applySteerSplitLocked(thread model.Thread, turn *activeTu
 	}
 	if split.Before != nil {
 		payload["before"] = cloneMessage(*split.Before)
+	}
+	if len(split.RequestIDs) != 0 {
+		payload["request_ids"] = split.RequestIDs
+		if turn.detached != nil {
+			turn.requestAnchors = turn.detached.snapshot.RequestAnchors
+		} else {
+			turn.requestAnchors = turn.splitRequestAnchors(split)
+		}
 	}
 	if input != nil {
 		payload["after_id"] = input.ID

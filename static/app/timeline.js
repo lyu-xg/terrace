@@ -69,7 +69,7 @@ import { preview } from "./boot.js";
 
   function visibleTimelineMessages(messages, threadRole, boundaryId, threadLookup = getThreadLookup(), answerIds) {
     const visible = [];
-    // A native steer split can move the live row that owns the card after its answer.
+    // Older transcripts can still have the card after its answer.
     const assistants = visibleChoiceSourceIds(messages, threadRole, threadLookup);
     let start = -1;
     let seenBoundary = false;
@@ -1180,7 +1180,7 @@ import { preview } from "./boot.js";
     const approvalSig = approvals
       ? [...approvals.values()]
           .filter((a) => !isSilentPolicyApproval(a))
-          .map((a) => `${a.id}:${a.decision || ""}:${a.decision_source || ""}:${a.updated_at || ""}`)
+          .map((a) => `${a.id}:${a.source_message_id}:${a.decision || ""}:${a.decision_source || ""}:${a.updated_at || ""}`)
           .sort().join(",")
       : "";
     const msgSig = (msgs || []).map((m) => {

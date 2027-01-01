@@ -1,3 +1,4 @@
+import { retainPendingAnchor } from "./choices.js";
 import { ensureProjectsMode } from "./chat-mode.js";
 import { refreshComparisons } from "./compare.js";
 import {
@@ -229,6 +230,7 @@ import { bootLoadInFlight } from "./boot.js";
 
   function cacheProjectSnapshot(projectId, res, read) {
     if (!projectId || !res?.project) return;
+    res.threads?.forEach(retainPendingAnchor);
     const snap = cloneProjectSnapshot(res);
     finishCacheRead(read, snap);
     if (snap) projectSnapshotCache.set(projectId, snap);
@@ -621,7 +623,7 @@ import { bootLoadInFlight } from "./boot.js";
         if (loadSeq !== state.projectLoadSeq) return;
       }
       state.pendingProjectId = null;
-      const cachedThreads = cachedSnapshot.threads.map((t) => ({ ...t }));
+      const cachedThreads = cachedSnapshot.threads.map((t) => retainPendingAnchor({ ...t }));
       const liveProjectMeta = state.projects.find((p) => p.id === projectId);
       const initialProject = liveProjectMeta && String(liveProjectMeta.updated_at || "") >= String(cachedSnapshot.project.updated_at || "")
         ? { ...cachedSnapshot.project, ...liveProjectMeta }

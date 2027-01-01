@@ -74,3 +74,100 @@ func TestCreateSteerMessageSplitsLiveRow(t *testing.T) {
 		t.Fatalf("settled turn was split: %+v", late)
 	}
 }
+
+func TestSteerKeepsChoiceAnchorsAcrossTwoInputs(t *testing.T) {
+	d := openTestDB(t)
+	_, c := createProject(t, d)
+	req := makeChoice(t, d, c, nil)
+	_, err := d.conn.Exec("UPDATE messages SET status='streaming', author_label='agy' WHERE id=?", req.SourceMessageID)
+	check(t, err)
+	_, err = d.CreateChoiceRequest(req)
+	check(t, err)
+	req.Question = "Which layout?"
+	thread, err := d.CreateChoiceRequest(req)
+	check(t, err)
+	id := thread.PendingRequest.ID
+
+	// The text was already in flight when the choice opened. Moving both
+	// the dismissed and pending cards must be atomic with recording it.
+	live := model.Message{ID: req.SourceMessageID, ThreadID: c.ID, Role: "assistant", AuthorLabel: "agy", Status: "streaming"}
+	input := model.Message{ThreadID: c.ID, Role: "user", Content: "Keep it brief"}
+	_, err = d.conn.Exec(`CREATE TRIGGER reject_move BEFORE UPDATE OF source_message_id ON thread_requests
+		BEGIN SELECT RAISE(ABORT, 'fixture'); END`)
+	check(t, err)
+	if _, err = d.CreateSteerMessage(input, nil, &model.SteerSplit{LiveID: live.ID, Live: live}); err == nil {
+		t.Fatal("expected failed request move")
+	}
+	rows, err := d.ListMessages(c.ID, 10)
+	check(t, err)
+	equal(t, len(rows), 1)
+	equal(t, rows[0].ID, live.ID)
+	_, err = d.conn.Exec("DROP TRIGGER reject_move")
+	check(t, err)
+
+	first := &model.SteerSplit{LiveID: live.ID, Live: live}
+	text, err := d.CreateSteerMessage(input, nil, first)
+	check(t, err)
+	if first.Before == nil || first.Before.ID == live.ID || first.Before.Content != "" || first.Before.Status != "done" {
+		t.Fatalf("missing empty choice anchor: %+v", first.Before)
+	}
+	equal(t, first.Before.AuthorLabel, "agy")
+	thread, err = d.GetThread(c.ID)
+	check(t, err)
+	equal(t, thread.PendingRequest.SourceMessageID, first.Before.ID)
+	_, queueID, err := d.AnswerChoiceRequest(c.ID, id, model.ChoiceAnswer{AnsweredBy: "User", SelectedIDs: []string{"opt_2"}})
+	check(t, err)
+	second := &model.SteerSplit{LiveID: live.ID, Live: live}
+	second.Live.Content = "List ready."
+	answer, err := d.CreateSteerMessage(model.Message{ThreadID: c.ID, Role: "user"}, []string{queueID}, second)
+	check(t, err)
+	equal(t, second.Before, nil)
+	equal(t, answer.ChoiceRequestID, id)
+	rows, err = d.ListMessages(c.ID, 10)
+	check(t, err)
+	equal(t, len(rows), 4)
+	for i, want := range []string{first.Before.ID, text.ID, answer.ID, live.ID} {
+		equal(t, rows[i].ID, want)
+		if i > 0 && rows[i-1].CreatedAt >= rows[i].CreatedAt {
+			t.Fatalf("timestamps out of order: %+v", rows)
+		}
+	}
+	equal(t, rows[3].Content, "List ready.")
+	cards, err := d.ListThreadChoices(c.ID)
+	check(t, err)
+	equal(t, len(cards), 2)
+	equal(t, cards[0].Status, "dismissed")
+	equal(t, cards[1].Status, "completed")
+	for _, card := range cards {
+		equal(t, card.SourceMessageID, first.Before.ID)
+	}
+}
+
+func TestNativeSteerMovesOnlyEarlierApprovals(t *testing.T) {
+	d, project, c, _ := approvalFixture(t)
+	mode := model.ApprovalModeAutoAll
+	_, err := d.UpdateProject(project.ID, model.ProjectPatch{ApprovalMode: &mode})
+	check(t, err)
+	live, err := d.CreateMessage(model.Message{ThreadID: c.ID, Role: "assistant", Status: "streaming"}, nil)
+	check(t, err)
+	ask := func(action string) {
+		t.Helper()
+		a, _, err := d.RequestApproval(model.Approval{
+			ProjectID: project.ID, ThreadID: c.ID, SourceMessageID: live.ID,
+			ApprovalIntent: model.ApprovalIntent{Category: "other", Action: action, Target: "fixture", Scope: "once", Risk: "low"},
+		}, model.PendingCoordinatorUpdate{}, nil, true)
+		check(t, err)
+		equal(t, a.Decision, "approved")
+	}
+	ask("First check")
+	split := &model.SteerSplit{LiveID: live.ID, Live: *live,
+		Before: &model.Message{ThreadID: c.ID, Role: "assistant", Content: "Checking"}}
+	_, err = d.CreateSteerMessage(model.Message{ThreadID: c.ID, Role: "user", Content: "Check again"}, nil, split)
+	check(t, err)
+	ask("Second check")
+	cards, err := d.ListThreadApprovals(c.ID)
+	check(t, err)
+	equal(t, len(cards), 2)
+	equal(t, cards[0].SourceMessageID, split.Before.ID)
+	equal(t, cards[1].SourceMessageID, live.ID)
+}

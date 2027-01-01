@@ -357,6 +357,22 @@ func splitLiveMessage(tx *sql.Tx, threadID string, split *model.SteerSplit, inpu
 	if err != nil {
 		return err
 	}
+	// A request belongs to the segment that issued it, even if the tool
+	// ran before the first text delta or the answer already closed it.
+	split.RequestIDs, err = collect(tx, func(s scanner) (string, error) {
+		var id string
+		err := s.Scan(&id)
+		return id, err
+	}, "SELECT id FROM thread_requests WHERE thread_id=? AND source_message_id=?", threadID, split.LiveID)
+	if err != nil {
+		return err
+	}
+	if split.Before == nil && len(split.RequestIDs) != 0 {
+		split.Before = &model.Message{
+			ThreadID: threadID, Role: "assistant", Status: "done", AuthorLabel: split.Live.AuthorLabel,
+			PeerOrigin: split.Live.PeerOrigin, Cause: split.Live.Cause,
+		}
+	}
 	if split.Before != nil {
 		before, err := createMessage(tx, *split.Before, nil)
 		if err != nil {
@@ -364,6 +380,12 @@ func splitLiveMessage(tx *sql.Tx, threadID string, split *model.SteerSplit, inpu
 		}
 		if _, err := tx.Exec("UPDATE messages SET created_at=? WHERE id=?", startedAt, before.ID); err != nil {
 			return err
+		}
+		if len(split.RequestIDs) != 0 {
+			if _, err := tx.Exec(`UPDATE thread_requests SET source_message_id=?
+				WHERE thread_id=? AND source_message_id=?`, before.ID, threadID, split.LiveID); err != nil {
+				return err
+			}
 		}
 		if finish := split.ChannelFinish; finish != nil {
 			origin, err := insertChannelOutput(tx, before.ID, *finish)

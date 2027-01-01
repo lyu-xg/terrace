@@ -2,7 +2,9 @@ package orchestrator
 
 import (
 	"context"
+	"errors"
 	"slices"
+	"strings"
 	"testing"
 
 	"github.com/lyu-xg/terrace/internal/model"
@@ -469,4 +471,147 @@ func TestDetachedSteerUnknownDeliveryDoesNotRestart(t *testing.T) {
 		t.Fatal(q, err)
 	}
 	outItems(t, d, 0)
+}
+
+func TestChoiceAnchorAcrossNativeSteers(t *testing.T) {
+	for _, scenario := range []string{"answer", "text_then_answer"} {
+		t.Run(scenario, func(t *testing.T) {
+			o, store, driver, c, _, _ := peerFixture(t)
+			events, unsubscribe := o.bus.Subscribe()
+			defer unsubscribe()
+			var id string
+			ask := func() {
+				id = toolCall(t, o, c.ID, c.Role, "ask_user", choiceArgs())["request_id"].(string)
+			}
+			driver.steer = func(context.Context, string, string) (bool, error) {
+				if id == "" {
+					// An ordinary reply to an open card supersedes it. Open
+					// the choice while the first steer awaits acceptance.
+					ask()
+				}
+				return true, nil
+			}
+			userSend(t, o, c.ID, "Prepare report", "auto", "started")
+			run := receive(t, driver.runs)
+			live := o.LiveMessage(c.ID)
+			want := []transcriptRow{{"user", "Prepare report", "done"}}
+			if scenario == "text_then_answer" {
+				run.emit(model.DriverEvent{Type: "text_replace", Data: map[string]any{"text": ""}})
+				userSend(t, o, c.ID, "Keep it brief", "steer", "steered")
+				want = append(want, transcriptRow{"assistant", "", "done"}, transcriptRow{"user", "Keep it brief", "done"})
+			} else {
+				ask()
+				want = append(want, transcriptRow{"assistant", "Preparing results", "done"})
+			}
+			answer, err := o.AnswerChoice(t.Context(), c.ID, id, model.ChoiceAnswer{SelectedIDs: []string{"opt_2"}, AnsweredBy: "User"})
+			if err != nil {
+				t.Fatal(err)
+			}
+			run.finish <- "List ready."
+			waitIdle(t, o, c.ID)
+			want = append(want, transcriptRow{"user", "List", "done"}, transcriptRow{"assistant", "List ready.", "done"})
+			rows, err := store.ListMessages(c.ID, 10)
+			if err != nil || !slices.Equal(transcript(t, rows), want) {
+				t.Fatalf("transcript = %+v, want %+v, err = %v", transcript(t, rows), want, err)
+			}
+			anchor := rows[1].ID
+			cards, err := store.ListThreadChoices(c.ID)
+			if err != nil || len(cards) != 1 || cards[0].SourceMessageID != anchor || cards[0].Status != "completed" ||
+				answer.SourceMessageID != anchor || rows[len(rows)-2].ChoiceRequestID != id || rows[len(rows)-1].ID != live.ID || anchor == live.ID {
+				t.Fatalf("cards = %+v, answer = %+v, transcript = %+v, err = %v", cards, answer, rows, err)
+			}
+			thread, err := store.GetThread(c.ID)
+			if err != nil || thread.LastSummary != "List ready." {
+				t.Fatal(thread, err)
+			}
+			for {
+				event := receive(t, events)
+				if event.Type == "message.split" {
+					if event.Data["before"].(model.Message).ID != anchor || !slices.Equal(event.Data["request_ids"].([]string), []string{id}) {
+						t.Fatalf("wrong split event: %+v", event.Data)
+					}
+					break
+				}
+			}
+		})
+	}
+}
+
+func TestChannelChoiceAfterNativeSteer(t *testing.T) {
+	o, store, driver, c, _, _ := peerFixture(t)
+	bindTestChannel(t, o, c, "steer")
+	driver.steer = func(context.Context, string, string) (bool, error) {
+		toolCall(t, o, c.ID, c.Role, "ask_user", choiceArgs())
+		return true, nil
+	}
+	channelSend(t, o, c, "original")
+	run := receive(t, driver.runs)
+	run.emit(model.DriverEvent{Type: "text_replace", Data: map[string]any{"text": ""}})
+	channelSend(t, o, c, "next")
+	run.finish <- "Ready"
+	waitIdle(t, o, c.ID)
+	item := outItems(t, store, 1)[0]
+	if item.Target.ReplyToID != "next" || !strings.Contains(item.Content, "1. **Table**") || !strings.Contains(item.Content, "2. **List**") {
+		t.Fatal(item)
+	}
+}
+
+func TestWorkerClarificationAfterNativeSteer(t *testing.T) {
+	o, store, driver, _ := handoffFixture(t)
+	driver.steer = func(context.Context, string, string) (bool, error) {
+		toolCall(t, o, testWorker, "worker", "report_to_coordinator", map[string]any{
+			"status": "blocked", "kind": "clarification", "summary": "Which format?",
+		})
+		return true, nil
+	}
+	userSend(t, o, testWorker, "Prepare report", "auto", "started")
+	run := receive(t, driver.runs)
+	userSend(t, o, testWorker, "Use a table", "steer", "steered")
+	thread, err := store.GetThread(testWorker)
+	if err != nil || thread.PendingRequest == nil || thread.PendingRequest.SourceMessageID == o.LiveMessage(testWorker).ID {
+		t.Fatal(thread, err)
+	}
+	toolCall(t, o, testWorker, "worker", "report_to_coordinator", map[string]any{"status": "done", "summary": "Table ready."})
+	thread, err = store.GetThread(testWorker)
+	if err != nil || thread.PendingRequest != nil {
+		t.Fatal(thread, err)
+	}
+	run.finish <- "Table ready."
+	waitIdle(t, o, testWorker)
+}
+
+func TestApprovalAnchorBeforeNativeSteer(t *testing.T) {
+	o, store, driver, _ := standardApprovalFixture(t)
+	c, err := store.GetCoordinatorThread(testProject)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var approval *model.Approval
+	driver.steer = func(context.Context, string, string) (bool, error) {
+		// A pending approval blocks fresh input, but not an in-flight steer.
+		approval = toolCall(t, o, c.ID, c.Role, "request_approval", map[string]any{
+			"category": "external_message", "action": "Send notes", "target": "notes@example.test", "risk": "low",
+		})["approval"].(*model.Approval)
+		return true, nil
+	}
+	userSend(t, o, c.ID, "Prepare notes", "auto", "started")
+	run := receive(t, driver.runs)
+	run.emit(model.DriverEvent{Type: "text_replace", Data: map[string]any{"text": ""}})
+	userSend(t, o, c.ID, "Revise notes", "steer", "steered")
+	run.finish <- "Revised."
+	waitIdle(t, o, c.ID)
+	rows, err := store.ListMessages(c.ID, 10)
+	if err != nil || len(rows) != 4 || rows[1].Role != "assistant" || rows[1].Content != "" || rows[1].Status != "done" ||
+		rows[2].Content != "Revise notes" || rows[3].Content != "Revised." || rows[3].ID != approval.SourceMessageID {
+		t.Fatal(rows, err)
+	}
+	cards, err := store.ListThreadApprovals(c.ID)
+	if err != nil || len(cards) != 1 || cards[0].ID != approval.ID || cards[0].SourceMessageID != rows[1].ID {
+		t.Fatal(cards, err)
+	}
+	_, err = o.DecideApproval(t.Context(), c.ID, approval.ID, "approved", false, model.ApprovalActor{Name: "Reviewer", Subject: "fixture"})
+	var stale *model.ApprovalStaleError
+	if !errors.As(err, &stale) || stale.LatestMessageID != rows[2].ID {
+		t.Fatalf("newer user input must require acknowledgement: %v", err)
+	}
 }

@@ -140,12 +140,12 @@ const SteerAcceptedEvent = "steer_accepted"
 
 // SteerSplit keeps a transcript chronological when input is accepted into a
 // running turn. The output streamed before the input moves to Before, which
-// takes the live row's place. The live row keeps its ID, so every reference
-// to the turn stays valid, and moves after the accepted input with Live's
-// content and a later created_at.
+// takes the live row's place along with its requests. The live row keeps
+// its ID for runtime references and moves after the accepted input.
 type SteerSplit struct {
 	LiveID        string
-	Before        *Message       // nil for empty output without a channel delivery
+	Before        *Message       // the store also creates this for requests without output
+	RequestIDs    []string       // requests moved to Before by the store
 	ChannelFinish *ChannelFinish // enqueue Before in the split transaction
 	Live          Message        // the live row's remaining state; the store sets CreatedAt
 }

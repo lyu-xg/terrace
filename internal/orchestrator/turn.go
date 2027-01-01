@@ -970,7 +970,7 @@ func (o *Orchestrator) finishLocked(thread model.Thread, turn *activeTurn, strea
 		snapshot := cloneMessage(*message)
 		message = &snapshot
 	}
-	turn.finished, turn.live = true, nil
+	turn.finished = true
 	var outcome turnOutcome
 	if turn.forwarded != nil {
 		turn.reason = "forwarded"
@@ -1106,7 +1106,7 @@ func (o *Orchestrator) finishLocked(thread model.Thread, turn *activeTurn, strea
 			current, err := o.store.GetThread(thread.ID)
 			logTurnError(thread.ID, "read channel choice", err)
 			if current != nil {
-				if req := current.PendingRequest; req.NeedsUserInput() && req.Choice != nil && req.SourceMessageID == message.ID {
+				if req := current.PendingRequest; req.NeedsUserInput() && req.Choice != nil && turnOwnsRequest(turn, req) {
 					reply = channelChoiceReply(final, req)
 				}
 			}
@@ -1139,6 +1139,8 @@ func (o *Orchestrator) finishLocked(thread model.Thread, turn *activeTurn, strea
 			}
 		}
 	}
+	// Channel choice delivery needs the live ID until it has checked request ownership.
+	turn.live = nil
 	if p := turn.input.peer; p != nil && turn.reason != "forwarded" && turn.reason != "asker_deleted" {
 		body := report
 		answered := message.Status == "done"

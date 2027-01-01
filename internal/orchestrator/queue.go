@@ -423,12 +423,17 @@ func isChoiceReply(request *model.ThreadRequest, input turnInput) bool {
 	return request.NeedsUserInput() && request.Choice != nil && input.senderRole == "user" && !input.origin.FromChat()
 }
 
+func turnOwnsRequest(turn *activeTurn, req *model.ThreadRequest) bool {
+	return turn != nil && turn.live != nil && req != nil && req.SourceMessageID != "" &&
+		(req.SourceMessageID == turn.live.ID || turn.requestAnchors[req.ID] == req.SourceMessageID)
+}
+
 // A native steer keeps the asking turn alive. Once its choice is closed,
 // let the final reply replace the question in the thread summary.
 func clearChoiceSignalLocked(state *threadState, req *model.ThreadRequest) {
 	if state != nil && state.active != nil {
 		turn := state.active
-		if turn.signal == "needs_user" && turn.live != nil && turn.live.ID == req.SourceMessageID {
+		if turn.signal == "needs_user" && turnOwnsRequest(turn, req) {
 			turn.signal = ""
 		}
 	}

@@ -1,4 +1,4 @@
-import { inFlightChoices } from "./choices.js";
+import { inFlightChoices, retainSplitAnchor } from "./choices.js";
 import { fedAdmin, fedButton, fedDialog, fedError, fedNode } from "./federation.js";
 import { state, escHtml, i18n, tr, paneForThread, hasSplitView, isPaneVisible } from "./state.js";
 import { focusConversation } from "./panes.js";
@@ -55,7 +55,7 @@ import { markAsk, syncAskHighlight } from "./ask-highlight.js";
     if (current?.decision && !approval.decision) return;
     if (current?.delivery_interrupted && !approval.delivery_interrupted) return;
     if (approval.decision) staleApprovals.delete(approval.id);
-    items.set(approval.id, approval);
+    items.set(approval.id, retainSplitAnchor(approval));
   }
 
   function hasApprovalInput(threadId) {

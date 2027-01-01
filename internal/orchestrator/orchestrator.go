@@ -212,6 +212,7 @@ type activeTurn struct {
 	replayThrough     int64
 	idleCompact       bool
 	steeredMessageIDs []string
+	requestAnchors    map[string]string // request ID to completed segment after native steer
 	activity          bool
 	quotaError        map[string]any
 	switching         bool

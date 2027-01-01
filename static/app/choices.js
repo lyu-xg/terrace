@@ -9,6 +9,24 @@ import { hydratePane } from "./navigation.js";
   const inFlightChoices = new Set();
   const choiceDrafts = new Map();
 
+  // A split can arrive before the card, or after a GET already moved it.
+  // Keep the edge independently so a stale response cannot undo the split.
+  const splitAnchors = new Map();
+
+  function retainSplitAnchor(request, threadId = request.thread_id) {
+    const anchor = splitAnchors.get(threadId)?.get(request.id);
+    if (!anchor) return request;
+    const moved = request.source_message_id === anchor.from
+      ? { ...request, source_message_id: anchor.to } : request;
+    return request.approval?.source_message_id === anchor.from
+      ? { ...moved, approval: { ...request.approval, source_message_id: anchor.to } } : moved;
+  }
+
+  function retainPendingAnchor(thread) {
+    if (thread.pending_request) thread.pending_request = retainSplitAnchor(thread.pending_request, thread.id);
+    return thread;
+  }
+
   function rememberChoice(request) {
     if (!request?.choice) return;
     let items = choicesByThread.get(request.thread_id);
@@ -16,7 +34,7 @@ import { hydratePane } from "./navigation.js";
     // A slow hydration response may arrive after a terminal WS event.
     const previous = items.get(request.id);
     if (previous && previous.status !== "pending" && request.status === "pending") return;
-    items.set(request.id, request);
+    items.set(request.id, retainSplitAnchor(request));
     if (request.status !== "pending") choiceDrafts.delete(request.id);
   }
 
@@ -35,6 +53,7 @@ import { hydratePane } from "./navigation.js";
       inFlightChoices.delete(id);
     }
     choicesByThread.delete(threadId);
+    splitAnchors.delete(threadId);
   }
 
   function applyChoiceUpdate(request) {
@@ -83,7 +102,7 @@ import { hydratePane } from "./navigation.js";
 
   function choiceSignature(threadId, message, answerIds) {
     const items = message ? messageChoices(message, threadId) : Array.from(choicesByThread.get(threadId)?.values() || []);
-    return items.map((r) => r.id + ":" + r.status + ":" + (answerIds?.get(r.id) || "")).join(",");
+    return items.map((r) => [r.id, r.source_message_id, r.status, answerIds?.get(r.id)].join(":")).join(",");
   }
 
   function choiceNode(tag, className, text) {
@@ -270,6 +289,6 @@ import { hydratePane } from "./navigation.js";
   }
 
 export {
-  rememberChoice, hasChoiceInput, forgetChoices, applyChoiceUpdate, messageChoices, choiceSignature,
+  rememberChoice, splitAnchors, retainSplitAnchor, retainPendingAnchor, hasChoiceInput, forgetChoices, applyChoiceUpdate, messageChoices, choiceSignature,
   appendMessageChoices, completedChoiceAnswer, choiceAnswerFor, choicesByThread, inFlightChoices,
 };

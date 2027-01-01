@@ -1,5 +1,5 @@
 import { wireVoice } from "./voice.js";
-import { applyChoiceUpdate, choicesByThread } from "./choices.js";
+import { applyChoiceUpdate, choicesByThread, retainPendingAnchor } from "./choices.js";
 import { state, $, tr, conversationPanes, hasSplitView, isChatThread, threadApiPath } from "./state.js";
 import { chatModeRenameActive } from "./chat-mode.js";
 import { isThreadRunning, canResolveOrReopen } from "./thread-status.js";
@@ -392,7 +392,7 @@ import { preview } from "./boot.js";
         const updated = res.thread;
         const index = state.threads.findIndex((item) => item.id === threadId);
         if (index >= 0 && updated) {
-          state.threads[index] = updated;
+          state.threads[index] = retainPendingAnchor(updated);
           if (Array.isArray(res.queue)) updateComposerQueue(threadId, res.queue);
           renderSidebarThreads();
           renderChatHeader(pane);

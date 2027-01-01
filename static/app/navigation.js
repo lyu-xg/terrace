@@ -1,6 +1,6 @@
 import { cancelVoice } from "./voice.js";
 import { clearComparison } from "./compare.js";
-import { rememberChoice, forgetChoices } from "./choices.js";
+import { rememberChoice, forgetChoices, retainPendingAnchor } from "./choices.js";
 import {
   state, $, escHtml, tr, OLDER_LOAD_THRESHOLD_PX, localReplyToByMsgId, localReplyToByQueueId,
   recentDequeuedRepliesByThread, workTraceUserChoice, openWorkToolGroups, CACHE_PREFIX, SUMMARY_REVALIDATED,
@@ -619,6 +619,7 @@ import { setNotesFront } from "./notes-pane.js";
         res = isChatThreadId(threadId) ? await chatModeReadThread(threadId) : await apiJson(`/api/threads/${threadId}${query}`);
       }
       if (reqSeq !== pane.selectSeq || pane.activeThreadId !== threadId) return;
+      retainPendingAnchor(res.thread);
       const chatThread = isChatThreadId(threadId);
       const idx = chatThread ? -1 : state.threads.findIndex((t) => t.id === threadId);
       const existingThread = chatThread ? findThread(threadId) : (idx >= 0 ? state.threads[idx] : null);

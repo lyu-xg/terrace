@@ -10,6 +10,8 @@ import (
 	"testing"
 	"time"
 
+	"golang.org/x/sys/unix"
+
 	"github.com/lyu-xg/terrace/internal/model"
 	"github.com/lyu-xg/terrace/internal/runner"
 )
@@ -725,41 +727,149 @@ func TestUsageAgyDirectAndDetached(t *testing.T) {
 	}
 }
 
+func detachedChoiceFixture(t *testing.T, o *Orchestrator, c *model.Thread) (*runner.Manager, *threadState) {
+	t.Helper()
+	manager, id, files := detachedFixtureFiles(t)
+	record := model.DetachedTurn{MessageID: id, ThreadID: c.ID, NativeSteer: true,
+		ControlPath: files.ControlPath(), SpoolPath: files.SpoolPath(), State: "{}"}
+	cause := model.NewRoutingCause()
+	live, _, err := o.detachedStore.CreateDetachedMessage(model.Message{
+		ID: id, ThreadID: c.ID, Role: "assistant", Status: "streaming", Cause: cause,
+	}, record, nil, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	d := &detachedTurn{started: true, record: record, files: files,
+		snapshot: detachedState{Driver: c.Driver, Model: c.Model, Effort: c.Effort, Cause: cause, SenderRole: "user"}}
+	ctx, cancel := context.WithCancel(t.Context())
+	turn := &activeTurn{ctx: ctx, cancel: cancel, input: turnInput{cause: cause, senderRole: "user"}, live: live, recorded: true, detached: d}
+	o.mu.Lock()
+	state := o.stateLocked(c.ID)
+	state.active = turn
+	o.mu.Unlock()
+	t.Cleanup(func() {
+		cancel()
+		o.mu.Lock()
+		delete(o.threads, c.ID)
+		o.mu.Unlock()
+	})
+	return manager, state
+}
+
+func TestDetachedChoiceRestartAfterNativeSteer(t *testing.T) {
+	for _, scenario := range []string{"pending", "answered"} {
+		t.Run(scenario, func(t *testing.T) {
+			o, store, _, c, _, _ := peerFixture(t)
+			manager, state := detachedChoiceFixture(t, o, c)
+			turn := state.active
+			files := turn.detached.files
+
+			// Ask while delivery is in flight. The saved signal still predates
+			// the question, so reattachment must recover it from the pending row.
+			userSend(t, o, c.ID, "Keep it brief", "steer", "steered")
+			req := toolCall(t, o, c.ID, c.Role, "ask_user", choiceArgs())["request_id"].(string)
+			o.mu.Lock()
+			err := o.checkpointDetachedLocked(*c, turn, runner.Record{Seq: 1,
+				Steer: &runner.SteerResult{ID: turn.detached.snapshot.NativeID, Delivered: true}}, 0)
+			delete(o.threads, c.ID)
+			o.mu.Unlock()
+			if err != nil {
+				t.Fatal(err)
+			}
+			records, err := store.ListDetachedTurns()
+			if err != nil || len(records) != 1 {
+				t.Fatal(records, err)
+			}
+			cards, err := store.ListThreadChoices(c.ID)
+			if err != nil || len(cards) != 1 || cards[0].SourceMessageID == turn.live.ID || cards[0].SourceMessageID == "" {
+				t.Fatal(cards, err)
+			}
+			var saved detachedState
+			if err := json.Unmarshal([]byte(records[0].State), &saved); err != nil ||
+				saved.RequestAnchors[req] != cards[0].SourceMessageID || saved.Signal != "" {
+				t.Fatalf("split checkpoint = %+v, err = %v", saved, err)
+			}
+
+			// Hold the supervisor lease until the answer (if any) is delivered.
+			lease, err := os.Create(filepath.Join(files.ControlPath(), "lease"))
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer lease.Close()
+			if err := unix.Flock(int(lease.Fd()), unix.LOCK_EX); err != nil {
+				t.Fatal(err)
+			}
+			spool, err := os.Create(files.SpoolPath())
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer spool.Close()
+			next, _ := handoffRunner(t, store)
+			next.mu.Lock()
+			next.runner = manager
+			err = next.reattachTurnLocked(records[0])
+			restored := next.stateLocked(c.ID).active
+			pending := restored != nil && restored.signal == "needs_user"
+			next.mu.Unlock()
+			if err != nil || !pending {
+				t.Fatal("lost needs_user after restart", err)
+			}
+			seq := records[0].Sequence
+			write := func(event runner.Record) {
+				t.Helper()
+				seq++
+				event.Seq = seq
+				if err := json.NewEncoder(spool).Encode(event); err != nil {
+					t.Fatal(err)
+				}
+			}
+			if scenario == "answered" {
+				if _, err := next.AnswerChoice(t.Context(), c.ID, req, model.ChoiceAnswer{SelectedIDs: []string{"opt_2"}, AnsweredBy: "User"}); err != nil {
+					t.Fatal(err)
+				}
+				next.mu.Lock()
+				signal, steer := restored.signal, restored.detached.snapshot.NativeID
+				next.mu.Unlock()
+				if signal != "" || steer == "" {
+					t.Fatalf("answer left signal %q, steer %q", signal, steer)
+				}
+				write(runner.Record{Steer: &runner.SteerResult{ID: steer, Delivered: true}})
+			}
+			write(runner.Record{Event: &model.DriverEvent{Type: "done", Data: map[string]any{"response": "List ready."}}})
+			write(runner.Record{Exit: &runner.Exit{}})
+			if err := lease.Close(); err != nil {
+				t.Fatal(err)
+			}
+			waitIdle(t, next, c.ID)
+			thread, err := store.GetThread(c.ID)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if scenario == "answered" {
+				if thread.PendingRequest != nil || thread.LastSummary != "List ready." {
+					t.Fatal(thread)
+				}
+			} else if thread.PendingRequest == nil || thread.PendingRequest.ID != req || thread.Status != "waiting_user" {
+				t.Fatal(thread)
+			}
+		})
+	}
+}
+
 func TestChoiceDetachedNativeSteer(t *testing.T) {
 	for _, outcome := range []string{"delivered", "unknown", "rejected"} {
 		t.Run(outcome, func(t *testing.T) {
 			o, store, driver, c, _, _ := peerFixture(t)
-			_, id, files := detachedFixtureFiles(t)
-			record := model.DetachedTurn{MessageID: id, ThreadID: c.ID, NativeSteer: true,
-				ControlPath: files.ControlPath(), SpoolPath: files.SpoolPath(), State: "{}"}
-			cause := model.NewRoutingCause()
-			live, _, err := store.CreateDetachedMessage(model.Message{
-				ID: id, ThreadID: c.ID, Role: "assistant", Status: "streaming", Cause: cause,
-			}, record, nil, nil)
-			if err != nil {
-				t.Fatal(err)
-			}
-			d := &detachedTurn{started: true, record: record, files: files,
-				snapshot: detachedState{Driver: c.Driver, Model: c.Model, Effort: c.Effort, Cause: cause}}
-			ctx, cancel := context.WithCancel(t.Context())
-			defer cancel()
-			turn := &activeTurn{ctx: ctx, cancel: cancel, input: turnInput{cause: cause}, live: live, recorded: true, detached: d}
-			o.mu.Lock()
-			state := o.stateLocked(c.ID)
-			state.active = turn
-			o.mu.Unlock()
-			defer func() {
-				o.mu.Lock()
-				delete(o.threads, c.ID)
-				o.mu.Unlock()
-			}()
+			_, state := detachedChoiceFixture(t, o, c)
+			turn := state.active
+			d, ctx, id := turn.detached, turn.ctx, turn.live.ID
 
 			req := toolCall(t, o, c.ID, "coordinator", "ask_user", choiceArgs())["request_id"].(string)
 			if _, err := o.AnswerChoice(t.Context(), c.ID, req, model.ChoiceAnswer{SelectedIDs: []string{"opt_2"}, AnsweredBy: "User"}); err != nil {
 				t.Fatal(err)
 			}
 			queueID := d.snapshot.NativeID
-			prompt, err := os.ReadFile(filepath.Join(files.ControlPath(), "steer-"+queueID))
+			prompt, err := os.ReadFile(filepath.Join(d.files.ControlPath(), "steer-"+queueID))
 			if err != nil || d.steerWait == nil || !d.snapshot.SoftOnly || d.snapshot.Signal != "" {
 				t.Fatal("missing detached choice steer", queueID, err)
 			}
@@ -779,6 +889,23 @@ func TestChoiceDetachedNativeSteer(t *testing.T) {
 				}
 			} else {
 				checkChoiceSteer(t, o, c.ID, req, string(prompt))
+				o.mu.Lock()
+				err = o.checkpointDetachedLocked(*c, turn, runner.Record{Seq: 2, Event: &model.DriverEvent{
+					Type: "text_delta", Data: map[string]any{"delta": "List ready."},
+				}}, 2)
+				o.mu.Unlock()
+				if err != nil {
+					t.Fatal(err)
+				}
+				rows, err := store.ListMessages(c.ID, 10)
+				if err != nil || len(rows) != 3 || rows[0].Role != "assistant" || rows[0].Status != "done" ||
+					rows[0].Content != "" || rows[1].ChoiceRequestID != req || rows[2].ID != id || rows[2].Content != "List ready." {
+					t.Fatal(rows, err)
+				}
+				cards, err := store.ListThreadChoices(c.ID)
+				if err != nil || len(cards) != 1 || cards[0].SourceMessageID != rows[0].ID {
+					t.Fatal(cards, err)
+				}
 			}
 			assertNoRun(t, driver)
 		})

@@ -1,3 +1,4 @@
+import { retainPendingAnchor } from "./choices.js";
 import { resetCompareForm } from "./compare.js";
 import { populateBridges, refreshBridges, runtimeDrivers, bridgeById } from "./bridges.js";
 import { state, $, escHtml, tr, paneForThread, shared, isChatThread } from "./state.js";
@@ -206,7 +207,7 @@ import { closeAllHeaderMenus, setSidebarOpen } from "./shell.js";
       if (threadId) {
         const index = state.threads.findIndex(t => t.id === threadId);
         if (index >= 0 && state.threads[index].updated_at <= thread.updated_at) {
-          state.threads[index] = thread;
+          state.threads[index] = retainPendingAnchor(thread);
           syncActiveProjectSnapshot();
           const pane = paneForThread(threadId);
           if (pane) renderChatHeader(pane);

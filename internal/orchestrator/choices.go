@@ -123,7 +123,15 @@ func (o *Orchestrator) AnswerChoice(ctx context.Context, threadID, requestID str
 			var input turnInput
 			input, err = o.queueInput([]model.QueuedTurn{*item})
 			if err == nil {
+				turn := state.active
 				_, err = o.stageSteerLocked(ctx, t, state, item, input)
+				// The synchronous split can move this card before the POST
+				// returns. Don't mutate the already published choice event.
+				if anchor := turn.requestAnchors[req.ID]; anchor != "" {
+					moved := *req
+					moved.SourceMessageID = anchor
+					req = &moved
+				}
 				if err == nil {
 					return req, nil
 				}

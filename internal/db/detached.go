@@ -238,7 +238,14 @@ func (d *Database) CheckpointDetachedTurn(record model.DetachedTurn, previous in
 		// A withdrawn or downgraded remote input consumes the receipt
 		// without moving the live row. Keep the unsplit checkpoint then.
 		if patch.Split.Applied() {
-			if _, err := tx.Exec("UPDATE detached_turns SET state=? WHERE message_id=?", patch.SplitState, record.MessageID); err != nil {
+			if patch.SplitState == nil {
+				return nil, errors.New("detached steer split missing checkpoint state")
+			}
+			state, err := patch.SplitState()
+			if err != nil {
+				return nil, err
+			}
+			if _, err := tx.Exec("UPDATE detached_turns SET state=? WHERE message_id=?", state, record.MessageID); err != nil {
 				return nil, err
 			}
 		}

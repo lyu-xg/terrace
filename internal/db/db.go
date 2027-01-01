@@ -243,6 +243,7 @@ func (d *Database) migrate() error {
 			{chatVersion, migrateChat},
 			{execPolicyVersion, migrateExecPolicy},
 			{outboundModeVersion, migrateOutboundMode},
+			{autoBindPolicyVersion, migrateAutoBindPolicy},
 		}
 		if err := validateMigrations(migrations); err != nil {
 			return struct{}{}, err

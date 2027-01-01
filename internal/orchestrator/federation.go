@@ -91,6 +91,11 @@ func (o *Orchestrator) remoteTool(ctx context.Context, id mcp.Identity, tool str
 	}
 	if tool == "list_remote_peers" {
 		cause := o.activeCauseLocked(t.ID)
+		project, err := o.availableProjectLocked(t.ProjectID)
+		if err != nil {
+			return nil, err
+		}
+		auto := model.ApprovalModeCovers(project.ApprovalMode, "external_message") && !cause.SuppressesAutoApproval()
 		peers := make([]map[string]any, 0, len(bindings))
 		for _, b := range bindings {
 			outboundPolicy := "require_approval"
@@ -103,6 +108,9 @@ func (o *Orchestrator) remoteTool(ctx context.Context, id mcp.Identity, tool str
 				if replyPolicy == "auto_allow_all" {
 					outboundPolicy = "auto_allow_all"
 				}
+			}
+			if auto {
+				outboundPolicy, replyPolicy = model.ApprovalModeAutoAll, model.ApprovalModeAutoAll
 			}
 			peers = append(peers, map[string]any{
 				"peer": b.peer.Slug, "display_name": b.peer.DisplayName, "alias": b.link.RemoteAlias,

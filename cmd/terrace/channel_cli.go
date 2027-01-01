@@ -325,6 +325,18 @@ func runAutoBind(args []string, stdout, stderr io.Writer) error {
 	switch args[0] {
 	case "set":
 		method = "PUT"
+		fs.StringVar(&p.OutboundMode, "outbound-mode", "", "Outbound mode: default or explicit")
+		fs.Func("exec-policy", "Execution policy JSON object or @path", func(value string) error {
+			var err error
+			if strings.HasPrefix(value, "@") {
+				value, err = readPolicyFile(value[1:])
+				if err != nil {
+					return err
+				}
+			}
+			p.ExecPolicy, err = parseExecutionPolicy(value)
+			return err
+		})
 		fs.StringVar(&p.TemplateProject, "template-project", "", "Template project ID (required)")
 		fs.StringVar(&p.Name, "name", "dm:{conversation_id}", "Project name template")
 		fs.StringVar(&owners, "owners", "", "Comma-separated fixed owner IDs")

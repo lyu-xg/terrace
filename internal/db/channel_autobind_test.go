@@ -64,11 +64,15 @@ func TestAutoBindSteerIndependentOfCoordinatorMode(t *testing.T) {
 	_, err := d.UpdateProject(template.ID, model.ProjectPatch{ExecPolicy: &model.ExecutionPolicy{EnvMode: "allowlist"}, CoordinatorRunningMode: pointer(model.CoordinatorRunningModeQueue)})
 	check(t, err)
 	p.RunningMode = "steer"
+	p.OutboundMode = "explicit"
+	p.ExecPolicy = &model.ExecutionPolicy{RunnerBridge: "isolated"}
 	check(t, d.SetAutoBindPolicy("adapter", &p))
 	r, err := d.AcceptChannelEvent("adapter", e, nil)
 	check(t, err)
 	equal(t, r.Status, "accepted")
 	equal(t, r.Resolution.Binding.RunningMode, "steer")
+	equal(t, r.Resolution.Binding.OutboundMode, "explicit")
+	equal(t, r.Resolution.Binding.ExecPolicy.RunnerBridge, "isolated")
 	project, err := d.GetProject(r.Resolution.NewProject.ID)
 	check(t, err)
 	equal(t, project.CoordinatorRunningMode, model.CoordinatorRunningModeQueue)
@@ -159,6 +163,8 @@ func TestAutoBindConcurrentFirstEvent(t *testing.T) {
 func TestAutoBindReuseExecProject(t *testing.T) {
 	d, _, p, e := directFixture(t)
 	p.RunningMode = "steer"
+	p.OutboundMode = "explicit"
+	p.ExecPolicy = &model.ExecutionPolicy{RunnerBridge: "isolated"}
 	execProject, thread, reused, err := d.CreateOrReuseProject(model.Project{Name: "dm:new", WorkspacePath: t.TempDir(), CoordinatorRunningMode: model.CoordinatorRunningModeQueue}, true)
 	check(t, err)
 	equal(t, reused, false)
@@ -178,6 +184,10 @@ func TestAutoBindReuseExecProject(t *testing.T) {
 	equal(t, r.ThreadID, thread.ID)
 	equal(t, r.Resolution.Binding.ProjectID, execProject.ID)
 	equal(t, r.Resolution.Binding.RunningMode, "steer")
+	stored, err := d.GetChannelBinding(execProject.ID, r.Resolution.Binding.ID)
+	check(t, err)
+	equal(t, stored.OutboundMode, "explicit")
+	equal(t, stored.ExecPolicy.RunnerBridge, "isolated")
 	reusedProject, err := d.GetProject(execProject.ID)
 	check(t, err)
 	equal(t, reusedProject.CoordinatorRunningMode, model.CoordinatorRunningModeQueue)
@@ -262,7 +272,7 @@ func TestAutoBindUpgradeFrom44(t *testing.T) {
 
 	check(t, d.migrate())
 	check(t, d.conn.QueryRow("SELECT max(version) FROM schema_migrations").Scan(&version))
-	equal(t, version, outboundModeVersion)
+	equal(t, version, autoBindPolicyVersion)
 	var storedMode string
 	check(t, d.conn.QueryRow("SELECT running_mode FROM channel_autobind_policies WHERE adapter_id='adapter'").Scan(&storedMode))
 	equal(t, storedMode, "queue")
@@ -310,7 +320,7 @@ func TestAutoBindUpgradeFrom34(t *testing.T) {
 	check(t, d.conn.QueryRow("SELECT count(*) FROM channel_autobind_disabled WHERE adapter_id=? AND conversation_id=?", b.AdapterID, b.ConversationID).Scan(&n))
 	equal(t, n, 1)
 	check(t, d.conn.QueryRow("SELECT max(version) FROM schema_migrations").Scan(&version))
-	equal(t, version, outboundModeVersion)
+	equal(t, version, autoBindPolicyVersion)
 	policy, err := d.AutoBindPolicy(b.AdapterID)
 	check(t, err)
 	equal(t, policy, nil)
@@ -388,7 +398,7 @@ func TestAutoBindTopicModeUpgradeFrom50(t *testing.T) {
 	equal(t, version, 50)
 	check(t, d.migrate())
 	check(t, d.conn.QueryRow("SELECT max(version) FROM schema_migrations").Scan(&version))
-	equal(t, version, outboundModeVersion)
+	equal(t, version, autoBindPolicyVersion)
 	got, err := d.AutoBindPolicy("adapter")
 	check(t, err)
 	p.TopicMode = "shared"
@@ -434,4 +444,31 @@ func TestAutoBindDirectChannelSend(t *testing.T) {
 			equal(t, follow.ThreadID, opening.ThreadID)
 		})
 	}
+}
+
+func TestAutoBindUpgradeFrom57(t *testing.T) {
+	d, _, p, e := directFixture(t)
+	check(t, d.SetAutoBindPolicy("adapter", &p))
+	_, err := d.conn.Exec(`ALTER TABLE channel_autobind_policies DROP COLUMN outbound_mode;
+ ALTER TABLE channel_autobind_policies DROP COLUMN exec_policy_json;
+ DELETE FROM schema_migrations WHERE version=58`)
+	check(t, err)
+	check(t, d.migrate())
+	got, err := d.AutoBindPolicy("adapter")
+	check(t, err)
+	equal(t, got.OutboundMode, "")
+	equal(t, got.ExecPolicy == nil, true)
+	p.OutboundMode = "default"
+	p.ExecPolicy = &model.ExecutionPolicy{EnvAllowlist: []string{"B", "A", "B"}}
+	check(t, d.SetAutoBindPolicy("adapter", &p))
+	_, err = d.conn.Exec("DELETE FROM schema_migrations WHERE version=58")
+	check(t, err)
+	check(t, d.migrate())
+	got, err = d.AutoBindPolicy("adapter")
+	check(t, err)
+	equal(t, got.OutboundMode, "default")
+	equal(t, strings.Join(got.ExecPolicy.EnvAllowlist, ","), "A,B")
+	r, err := d.AcceptChannelEvent("adapter", e, nil)
+	check(t, err)
+	equal(t, r.Resolution.Binding.OutboundMode, "legacy")
 }

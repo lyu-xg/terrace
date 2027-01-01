@@ -653,6 +653,53 @@ func TestChannelSteersDoNotMergeNames(t *testing.T) {
 	}
 }
 
+func TestChannelGuardPausePreservesQueue(t *testing.T) {
+	o, d, driver, c, _, _ := peerFixture(t)
+	bindTestChannel(t, o, c, "queue")
+	o.mu.Lock()
+	o.publishGuardLocked(model.GuardIncident{
+		GuardTrip: model.GuardTrip{Incident: "budget", Scope: "project", ScopeID: c.ProjectID, Kind: "project_tokens"},
+		ProjectID: c.ProjectID, ThreadID: c.ID,
+	})
+	o.mu.Unlock()
+
+	var ids []string
+	for _, id := range []string{"first", "second"} {
+		event := chatEvent(c, id)
+		event.Sender.ID = "member"
+		r, err := o.ReceiveChannelEvent(t.Context(), "mock", event)
+		if err != nil || r.Status != "accepted" {
+			t.Fatal(r, err)
+		}
+		ids = append(ids, r.QueueID)
+	}
+	assertNoRun(t, driver)
+	if q, err := d.ListQueuedTurns(c.ID); err != nil || len(q) != 2 || q[0].ID != ids[0] || q[1].ID != ids[1] {
+		t.Fatal(q, err)
+	}
+	if rows, err := d.ListMessages(c.ID, 10); err != nil || len(rows) != 0 {
+		t.Fatal(rows, err)
+	}
+	outItems(t, d, 0)
+	if err := channelScheduleError(c.ID, fmt.Errorf("steer: %w", ErrGuardPaused)); err != nil {
+		t.Fatal(err)
+	}
+	if err := o.ResumeGuard(c.ID, "budget"); err != nil {
+		t.Fatal(err)
+	}
+	for _, id := range []string{"first", "second"} {
+		run := receive(t, driver.runs)
+		if !strings.Contains(run.request.Prompt, "Question "+id) {
+			t.Fatal(run.request.Prompt)
+		}
+		run.finish <- "Reply " + id
+	}
+	waitIdle(t, o, c.ID)
+	if q, err := d.ListQueuedTurns(c.ID); err != nil || len(q) != 0 {
+		t.Fatal(q, err)
+	}
+}
+
 func TestChannelShutdownAndStop(t *testing.T) {
 	for _, shutdown := range []bool{false, true} {
 		t.Run(fmt.Sprint(shutdown), func(t *testing.T) {

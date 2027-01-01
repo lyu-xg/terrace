@@ -1528,7 +1528,7 @@ func (o *Orchestrator) prepareWorker(project *model.Project, repo *model.Project
 		if selectedModel != nil {
 			workerModel = *selectedModel
 		}
-		if !remote.Capabilities.Supports(driver, workerModel, "") {
+		if !o.bridgeCapabilities(remote).Supports(driver, workerModel, "") {
 			return nil, ErrBridgeRuntime
 		}
 	} else {
@@ -1558,7 +1558,7 @@ func (o *Orchestrator) prepareWorker(project *model.Project, repo *model.Project
 	effort := strings.ToLower(strings.TrimSpace(placement.Effort))
 	validEffort := o.isValidEffort
 	if remote != nil {
-		validEffort = remote.Capabilities.Supports
+		validEffort = o.bridgeCapabilities(remote).Supports
 	}
 	if placement.EffortSet || effort != "" {
 		if !validEffort(driver, workerModel, effort) {

@@ -12,6 +12,7 @@ import (
 	"time"
 
 	"github.com/lyu-xg/terrace/internal/bridge"
+	"github.com/lyu-xg/terrace/internal/config"
 	"github.com/lyu-xg/terrace/internal/mcp"
 	"github.com/lyu-xg/terrace/internal/model"
 	"github.com/lyu-xg/terrace/internal/runner"
@@ -66,14 +67,14 @@ func (o *Orchestrator) BridgeUpdated(id string) {
 // Policy placement is resolved per turn. Never persist it as a worker assignment.
 func (o *Orchestrator) policyRunner(project, assigned string, p *model.ExecutionPolicy) (*model.AgentBridge, error) {
 	if o.bridgeDB == nil {
-		return nil, errors.New("runner_bridge storage unavailable")
+		return nil, model.RuntimeConfigError("runner_bridge storage unavailable")
 	}
 	selector := p.RunnerBridge
 	if selector == "" {
 		selector = assigned
 	}
 	if selector == "" {
-		return nil, errors.New("sandbox_mode requires a runner bridge")
+		return nil, model.RuntimeConfigError("sandbox_mode requires a runner bridge")
 	}
 	b, err := o.bridgeDB.GetBridge(selector)
 	if err != nil {
@@ -87,33 +88,33 @@ func (o *Orchestrator) policyRunner(project, assigned string, p *model.Execution
 		for i := range list {
 			if list[i].Name == selector && list[i].Status != "revoked" {
 				if b != nil {
-					return nil, errors.New("ambiguous runner_bridge name")
+					return nil, model.RuntimeConfigError("ambiguous runner_bridge name")
 				}
 				b = &list[i]
 			}
 		}
 	}
 	if b == nil || b.Status == "revoked" || b.Mode != "runner" || !allowedProject(b, project) {
-		return nil, errors.New("runner_bridge unavailable or project not allowed")
+		return nil, model.RuntimeConfigError("runner_bridge unavailable or project not allowed")
 	}
 	if assigned != "" && assigned != b.ID {
-		return nil, errors.New("runner_bridge conflicts with assigned bridge")
+		return nil, model.RuntimeConfigError("runner_bridge conflicts with assigned bridge")
 	}
 	if err := checkBridgeIdentity(b, p); err != nil {
 		return nil, err
 	}
 	if !b.Capabilities.SupportsExecPolicy {
-		return nil, errors.New("runner_bridge lacks exec_policy capability")
+		return nil, model.RuntimeConfigError("runner_bridge lacks exec_policy capability")
 	}
 	if p.SandboxMode == "bwrap" && !b.Capabilities.SupportsBwrapSandbox {
-		return nil, errors.New("runner_bridge lacks bwrap_sandbox capability")
+		return nil, model.RuntimeConfigError("runner_bridge lacks bwrap_sandbox capability")
 	}
 	return b, nil
 }
 
 func checkBridgeIdentity(b *model.AgentBridge, p *model.ExecutionPolicy) error {
 	if p.NeedsTurnIdentity() && (b == nil || !b.Capabilities.SupportsTurnIdentity || !b.Capabilities.SupportsExecPolicy) {
-		return errors.New("bridge lacks turn_identity or exec_policy capability")
+		return model.RuntimeConfigError("bridge lacks turn_identity or exec_policy capability")
 	}
 	return nil
 }
@@ -137,7 +138,7 @@ func (o *Orchestrator) executionBridge(t model.Thread, p *model.ExecutionPolicy)
 		return nil, err
 	}
 	if t.Role != "worker" && (t.Role != "coordinator" || !b.Capabilities.SupportsCoordinator) {
-		return nil, errors.New("runner_bridge lacks coordinator capability")
+		return nil, model.RuntimeConfigError("runner_bridge lacks coordinator capability")
 	}
 	return b, nil
 }
@@ -153,13 +154,33 @@ func (o *Orchestrator) ThreadBridge(thread string) (*model.AgentBridge, error) {
 	}
 	return o.executionBridge(*t, policy)
 }
+
+// Older runners advertise only canonical IDs. Consult the server cache
+// without launching a catalog probe under the scheduler lock.
+func (o *Orchestrator) bridgeCapabilities(b *model.AgentBridge) model.BridgeCapabilities {
+	caps := b.Capabilities
+	for i, d := range caps.Drivers {
+		if d.Name != "agy" || len(d.EffortModels) > 0 || o.cachedDrivers == nil {
+			continue
+		}
+		for _, local := range o.cachedDrivers() {
+			if local.ID == "agy" {
+				caps.Drivers = slices.Clone(caps.Drivers)
+				caps.Drivers[i].EffortModels = config.BridgeEffortModels(local.Models)
+				break
+			}
+		}
+	}
+	return caps
+}
+
 func (o *Orchestrator) validThreadEffort(id, driver, name, effort string) bool {
 	b, err := o.ThreadBridge(id)
 	if err != nil {
 		return false
 	}
 	if b != nil {
-		return b.Capabilities.Supports(driver, name, effort)
+		return o.bridgeCapabilities(b).Supports(driver, name, effort)
 	}
 	return o.isValidEffort(driver, name, effort)
 }
@@ -270,7 +291,7 @@ func (o *Orchestrator) availableBridgeLocked(bt *bridgeTurn) (*model.AgentBridge
 	if target == nil || target.ID != bt.owner || !allowedProject(b, bt.thread.ProjectID) {
 		return nil, errors.New("project not allowed")
 	}
-	if o.driverDisabled(bt.thread.Driver) || !b.Capabilities.Supports(bt.thread.Driver, bt.thread.Model, bt.thread.Effort) || !supportsWorkspace(b, bt.thread) {
+	if o.driverDisabled(bt.thread.Driver) || !o.bridgeCapabilities(b).Supports(bt.thread.Driver, bt.thread.Model, bt.thread.Effort) || !supportsWorkspace(b, bt.thread) {
 		return nil, ErrBridgeRuntime
 	}
 	if o.bridgeAtCapacityLocked(b, bt) {
@@ -353,7 +374,8 @@ func (o *Orchestrator) offerBridgeLocked(t *model.Thread, state *threadState, in
 	if err := o.applyTurnOptionsLocked(t, in); err != nil {
 		return err
 	}
-	if policy.RequiresBridge() && (!target.Capabilities.Supports(t.Driver, t.Model, t.Effort) || !supportsWorkspace(target, *t)) {
+	name, effort, ok := o.bridgeCapabilities(target).Runtime(t.Driver, t.Model, t.Effort)
+	if !ok || policy.RequiresBridge() && !supportsWorkspace(target, *t) {
 		return ErrBridgeRuntime
 	}
 	if in.scheduledKind() == model.ScheduledBrief && !in.canReadSVP(t) {
@@ -372,6 +394,7 @@ func (o *Orchestrator) offerBridgeLocked(t *model.Thread, state *threadState, in
 	turn := &activeTurn{project: t.ProjectID, execPolicy: policy, input: in, ctx: ctx, cancel: cancel, done: make(chan struct{}), token: hex.EncodeToString(secret[:])}
 	rand.Read(secret[:16])
 	bt := &bridgeTurn{id: "msg_" + hex.EncodeToString(secret[:16]), owner: target.ID, thread: *t, state: state, turn: turn, advance: make(chan struct{}), calls: make(map[string]context.CancelFunc)}
+	bt.thread.Model, bt.thread.Effort = name, effort
 	if o.bridges != nil {
 		bt.session = o.bridges.Session(target.ID)
 	}

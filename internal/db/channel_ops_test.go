@@ -13,7 +13,7 @@ func removeOutboundModeMigration(t *testing.T, d *Database) {
 	t.Helper()
 	_, err := d.conn.Exec(`DROP TABLE channel_delivery_state; DROP TABLE channel_ops_alerts;
  ALTER TABLE channel_bindings DROP COLUMN outbound_mode;
- DELETE FROM schema_migrations WHERE version=57`)
+ DELETE FROM schema_migrations WHERE version>=57`)
 	check(t, err)
 }
 
@@ -26,7 +26,7 @@ func TestOutboundModeUpgradeFrom56(t *testing.T) {
 	check(t, d.migrate())
 	check(t, d.migrate())
 	check(t, d.conn.QueryRow("SELECT max(version) FROM schema_migrations").Scan(&version))
-	equal(t, version, 57)
+	equal(t, version, autoBindPolicyVersion)
 	got, err := d.GetChannelBinding(b.ProjectID, b.ID)
 	check(t, err)
 	equal(t, got.OutboundMode, "")

@@ -505,6 +505,22 @@ func (d *Database) CreateChannelTurn(assistant model.Message, input *model.Messa
 		if err != nil {
 			return p, err
 		}
+		// A rejected channel start must claim the input, expose the failure
+		// and record the alert atomically, even in automatic delivery mode.
+		if assistant.Status == "error" && assistant.ChannelOrigin != nil {
+			var project string
+			if err = tx.QueryRow("SELECT project_id FROM threads WHERE id=?", assistant.ThreadID).Scan(&project); err != nil {
+				return p, err
+			}
+			if err = recordChannelFailure(tx, project, assistant.ThreadID, p.assistant.ID, assistant.ChannelOrigin.Delivery); err != nil {
+				return p, err
+			}
+			p.assistant.ChannelOrigin, err = insertChannelOutput(tx, p.assistant.ID, model.ChannelFinish{Kind: "turn_failed"})
+			if err != nil {
+				return p, err
+			}
+			return p, nil
+		}
 		if len(reportIDs) > 0 {
 			ids, _ := json.Marshal(reportIDs)
 			if _, err = tx.Exec("UPDATE messages SET channel_report_ids=? WHERE id=?", string(ids), p.assistant.ID); err != nil {

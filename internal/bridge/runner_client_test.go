@@ -19,6 +19,8 @@ import (
 
 	"github.com/coder/websocket"
 	"github.com/coder/websocket/wsjson"
+
+	"github.com/lyu-xg/terrace/internal/model"
 )
 
 func unixEndpoint(t *testing.T, handler http.HandlerFunc) string {
@@ -119,5 +121,54 @@ func TestRunnerSpoolFence(t *testing.T) {
 	}
 	if seq, err := spoolSequence(path); err != nil || seq != 2 {
 		t.Fatalf("seq=%d err=%v", seq, err)
+	}
+}
+
+func TestRunnerAgyOfferRuntime(t *testing.T) {
+	caps := model.BridgeCapabilities{Drivers: []model.BridgeDriverCapability{{
+		Name: "agy", LoggedIn: true, Models: []string{"sample-high"}, Efforts: []string{"medium", "high", "max"},
+		EffortModels: map[string]map[string]string{"sample-high": {"medium": "sample-medium", "high": "sample-high"}},
+	}}}
+	for _, tc := range []struct {
+		model, effort, want string
+		ok                  bool
+	}{
+		{"sample-medium", "", "medium", true}, {"sample-medium", "medium", "medium", true},
+		{"sample-high", "medium", "medium", true}, {"sample-high", "", "", true},
+		{"sample-medium", "high", "", false}, {"sample-high", "max", "", false}, {"unknown", "", "", false},
+	} {
+		f := incoming{Driver: "agy", Model: tc.model, Effort: tc.effort}
+		if f.normalizeRuntime(caps) != tc.ok || tc.ok && (f.Model != "sample-high" || f.Effort != tc.want) {
+			t.Fatalf("%+v => %s %s", tc, f.Model, f.Effort)
+		}
+	}
+}
+
+func TestRunnerAgyCheckout(t *testing.T) {
+	s, _, turn := localFixture(t)
+	s.caps.Drivers = []model.BridgeDriverCapability{{
+		Name: "agy", LoggedIn: true, Models: []string{"sample-high", "standalone"}, Efforts: []string{"medium", "high"},
+		EffortModels: map[string]map[string]string{"sample-high": {"medium": "sample-medium", "high": "sample-high"}},
+	}}
+	f := &turn.offer
+	f.Attachments, f.Driver = nil, "agy"
+	f.Model, f.Effort = "sample-medium", ""
+	if req, err := s.checkout(t.Context(), turn); err != nil || req.Model != f.Model || req.Effort != "" || req.AgyCatalogModel != f.Model {
+		t.Fatalf("exact offer: model=%q effort=%q catalog=%q err=%v", req.Model, req.Effort, req.AgyCatalogModel, err)
+	}
+	for _, tc := range []struct{ name, effort, want string }{
+		{"sample-medium", "", "sample-medium"},
+		{"sample-high", "medium", "sample-medium"},
+		{"sample-high", "", "sample-high"},
+		{"standalone", "", "standalone"},
+	} {
+		f.Model, f.Effort = tc.name, tc.effort
+		if !f.normalizeRuntime(s.caps) {
+			t.Fatalf("rejected %q %q", tc.name, tc.effort)
+		}
+		req, err := s.checkout(t.Context(), turn)
+		if err != nil || req.Model != tc.want || req.Effort != "" || req.AgyCatalogModel != tc.want {
+			t.Errorf("%q %q => model=%q effort=%q catalog=%q err=%v", tc.name, tc.effort, req.Model, req.Effort, req.AgyCatalogModel, err)
+		}
 	}
 }

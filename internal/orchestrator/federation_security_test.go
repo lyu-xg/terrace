@@ -63,6 +63,13 @@ func TestFederationListRemotePeerPolicies(t *testing.T) {
 		return result
 	}
 	checkRemotePolicies(t, list(), "require_approval", "require_approval")
+	if _, err := o.UpdateProjectSettings(coord.ProjectID, model.ProjectPatch{ApprovalMode: new(model.ApprovalModeAutoAll)}); err != nil {
+		t.Fatal(err)
+	}
+	checkRemotePolicies(t, list(), "auto_all", "auto_all")
+	if _, err := o.UpdateProjectSettings(coord.ProjectID, model.ProjectPatch{ApprovalMode: new(model.ApprovalModeStandard)}); err != nil {
+		t.Fatal(err)
+	}
 	link, err := store.GetFederationLink(ask.LinkID)
 	if err != nil {
 		t.Fatal(err)
@@ -128,6 +135,9 @@ func TestFederationChannelApprovalFloor(t *testing.T) {
 			allow := true
 			actor := model.ApprovalActor{Name: "Reviewer", Subject: "sso:fixture", FederationEnabled: true}
 			if err := store.UpdateFederationLinkWithPolicy(*link, &allow, actor); err != nil {
+				t.Fatal(err)
+			}
+			if _, err := o.UpdateProjectSettings(coord.ProjectID, model.ProjectPatch{ApprovalMode: new(model.ApprovalModeAutoAll)}); err != nil {
 				t.Fatal(err)
 			}
 			bindTestChannel(t, o, coord, "queue")

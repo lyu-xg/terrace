@@ -132,7 +132,7 @@ func (o *Orchestrator) submit(ctx context.Context, threadID string, input turnIn
 		} else if driver != thread.Driver || name != thread.Model {
 			effort = ""
 		}
-		if b == nil || !b.Capabilities.Supports(driver, name, effort) {
+		if b == nil || !o.bridgeCapabilities(b).Supports(driver, name, effort) {
 			o.mu.Unlock()
 			return nil, ErrBridgeRuntime
 		}
@@ -785,7 +785,12 @@ func (o *Orchestrator) stageSteer(ctx context.Context, thread *model.Thread, sta
 			o.publishThreadWithRunningStateLocked(thread)
 		}
 	}
-	return o.stageSteerLocked(ctx, thread, state, item, input)
+	result, err := o.stageSteerLocked(ctx, thread, state, item, input)
+	if item != nil && item.ChannelOrigin.FromChat() && channelStartFailure(err) != "" {
+		state.steers = slices.DeleteFunc(state.steers, func(id string) bool { return id == item.ID })
+		err = o.failChannelStartLocked(thread, input, err)
+	}
+	return result, err
 }
 
 func (o *Orchestrator) stageSteerLocked(ctx context.Context, thread *model.Thread, state *threadState, item *model.QueuedTurn, input turnInput) (map[string]any, error) {
@@ -1068,6 +1073,9 @@ func (o *Orchestrator) startNextLocked(thread *model.Thread, state *threadState,
 					o.publishQueueLocked(thread)
 					continue
 				}
+				if err = o.failChannelStartLocked(thread, input, err); err == nil {
+					continue
+				}
 				state.steers = allSteers
 				return false, err
 			}
@@ -1085,6 +1093,9 @@ func (o *Orchestrator) startNextLocked(thread *model.Thread, state *threadState,
 			break
 		}
 		started, err := o.startQueuedLocked(thread, state, *item)
+		if errors.Is(err, errChannelStartFailed) {
+			continue
+		}
 		// Detached launches consume stale inputs synchronously. The DB
 		// has already committed the discard, so advance to the next item.
 		if !errors.Is(err, model.ErrFederationTurnDiscarded) {
@@ -1100,6 +1111,8 @@ func (o *Orchestrator) startNextLocked(thread *model.Thread, state *threadState,
 	return false, nil
 }
 
+var errChannelStartFailed = errors.New("failed channel input retired")
+
 func (o *Orchestrator) startQueuedLocked(thread *model.Thread, state *threadState, item model.QueuedTurn) (bool, error) {
 	if strings.HasPrefix(item.ID, "stage_") {
 		return false, nil
@@ -1111,6 +1124,13 @@ func (o *Orchestrator) startQueuedLocked(thread *model.Thread, state *threadStat
 	input.direct = item.ID != "" && (item.ID == state.freshWebID || item.ID == state.freshChannelID &&
 		item.ChannelOrigin.FromChat() && item.ChannelOrigin.Source.Sender.Role == "owner")
 	if err := o.startLocked(thread, state, input); err != nil {
+		if errors.Is(err, ErrGuardPaused) {
+			// Stop the drain before retiring this head or advancing to the next item.
+			return false, err
+		}
+		if err = o.failChannelStartLocked(thread, input, err); err == nil {
+			return false, errChannelStartFailed
+		}
 		return false, err
 	}
 	o.publishQueueLocked(thread)

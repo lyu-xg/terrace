@@ -58,6 +58,7 @@ Needs from user | <one concrete decision, or None>
 - Project: Fixture
 - Primary workspace: `/workspace/fixture`
 - Your working directory: `/workspace/check-sqlite`
+- Approval mode: standard
 - Your repository: Default
 - Your managed checkout: `/workspace/check-sqlite`
 - Your thread: [Check SQLite](thread://thr_worker)

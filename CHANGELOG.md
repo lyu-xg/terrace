@@ -4,6 +4,19 @@ This changelog follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) 
 
 ## [Unreleased]
 
+## [1.5.19] - 2027-01-01
+
+### Added
+
+- Schema 58 stores outbound mode and execution policy on direct-chat autobind policies. Both apply when creating a binding in a new or existing project.
+- The operator socket supports `terrace ops bridge configure` and `terrace ops project exec-policy`.
+
+### Fixed
+
+- Coordinators see the receiving project's approval mode. Federation drafts honor `auto_all` when the originating turn permits automatic approval.
+- Runner bridges resolve saved agy model variants through the catalog. Restricted agy turns now report denied tools when no reply follows.
+- Channel scheduling records permanent admission failures and advances the queue. Adapters can retry transient storage failures.
+
 ## [1.5.18] - 2027-01-01
 
 ### Added

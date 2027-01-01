@@ -701,3 +701,26 @@ func (s *Server) canonicalExtraDirs(paths []string) ([]string, error) {
 	}
 	return resolved, nil
 }
+
+func (s *Server) operatorProjectPolicy(w http.ResponseWriter, r *http.Request) (any, error) {
+	w.Header().Set("Cache-Control", "no-store")
+	p, err := s.project(r)
+	if err != nil {
+		return nil, err
+	}
+	if r.Method == http.MethodPatch {
+		var fields map[string]json.RawMessage
+		if err := decodeBody(w, r, &fields, jsonLimit, false); err != nil {
+			return nil, err
+		}
+		var input execPolicyInput
+		if len(fields) != 1 || json.Unmarshal(fields["exec_policy"], &input) != nil {
+			return nil, badRequest("Expected only exec_policy")
+		}
+		p, err = s.orch.UpdateProjectSettings(p.ID, model.ProjectPatch{ExecPolicy: input.policy})
+		if err != nil {
+			return nil, err
+		}
+	}
+	return response{"project": response{"id": p.ID, "exec_policy": p.ExecPolicy}}, nil
+}

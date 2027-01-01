@@ -432,6 +432,34 @@ func (s *connection) serve(parent context.Context) error {
 	}
 }
 
+func (f *incoming) normalizeRuntime(caps model.BridgeCapabilities) bool {
+	name, effort, ok := caps.Runtime(f.Driver, f.Model, f.Effort)
+	if ok {
+		f.Model, f.Effort = name, effort
+	}
+	return ok
+}
+
+// Keep the offer canonical. The run-turn child has no cached agy catalog,
+// so pass it the exact model ID from the runner's advertised capabilities.
+func (s *connection) resolveAgyModel(req *model.TurnRequest) {
+	if req.Model == "" {
+		return
+	}
+	for _, d := range s.caps.Drivers {
+		if d.Name != "agy" || !d.LoggedIn {
+			continue
+		}
+		if variant := d.EffortModels[req.Model][req.Effort]; variant != "" {
+			req.Model, req.Effort = variant, ""
+		} else if !slices.Contains(d.Models, req.Model) && !s.caps.Supports("agy", req.Model, req.Effort) {
+			return
+		}
+		req.AgyCatalogModel = req.Model
+		return
+	}
+}
+
 func (s *connection) handle(parent context.Context, f incoming) error {
 	t := s.turns[f.TurnID]
 	switch f.Type {
@@ -470,7 +498,7 @@ func (s *connection) handle(parent context.Context, f incoming) error {
 			reason = "invalid explain worker"
 		case len(s.turns) >= s.MaxTurns:
 			reason = "capacity reached"
-		case !s.caps.Supports(f.Driver, f.Model, f.Effort):
+		case !f.normalizeRuntime(s.caps):
 			reason = "driver unavailable"
 		case f.Unrestricted && !s.AllowUnrestricted:
 			reason = "unrestricted mode disabled on runner"

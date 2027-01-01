@@ -82,6 +82,69 @@ func TestChannelCLIAutoBindRunningMode(t *testing.T) {
 	show("steer", "per_topic")
 	cli("", "set", append(args, "--topic-mode", "on_reply")...)
 	show("queue", "on_reply")
+	policyPath := filepath.Join(root, "policy.json")
+	const rawPolicy = `{"runner_bridge":"isolated"}`
+	if err := os.WriteFile(policyPath, []byte(rawPolicy), 0600); err != nil {
+		t.Fatal(err)
+	}
+	for _, raw := range []string{rawPolicy, "@" + policyPath} {
+		cli("", "set", append(args, "--outbound-mode", "explicit", "--exec-policy", raw)...)
+		var policy model.AutoBindPolicy
+		if err := json.Unmarshal(cli("", "show"), &policy); err != nil || policy.OutboundMode != "explicit" || policy.ExecPolicy.RunnerBridge != "isolated" {
+			t.Fatal(policy, err)
+		}
+	}
+	cli("invalid exec_policy", "set", append(args, "--exec-policy", `{"bad":true}`)...)
+	t.Run("operator policies", func(t *testing.T) {
+		ops := func(fail bool, args ...string) string {
+			t.Helper()
+			cmd := exec.CommandContext(t.Context(), bin, append([]string{"ops"}, append(args, "--socket", socket)...)...)
+			cmd.Env = append(os.Environ(), "GORACE=atexit_sleep_ms=0")
+			data, err := cmd.CombinedOutput()
+			if fail != (err != nil) {
+				t.Fatalf("%v: %s %v", args, data, err)
+			}
+			return strings.TrimSpace(string(data))
+		}
+		project := []string{"project", "exec-policy", p.ID}
+		for _, flag := range [][]string{{"--json", rawPolicy}, {"--file", policyPath}} {
+			ops(false, append(project, flag...)...)
+			if got := ops(false, project...); got != rawPolicy {
+				t.Fatal(got)
+			}
+			ops(false, append(project, "--clear")...)
+			if got := ops(false, project...); got != "null" {
+				t.Fatal(got)
+			}
+		}
+		ops(true, append(project, "--json", `{"bad":true}`)...)
+		ops(true, append(project, "--json", rawPolicy, "--clear")...)
+		if got := ops(true, append(project, "--file", "")...); !strings.Contains(got, "--file requires a non-empty path") {
+			t.Fatal(got)
+		}
+		if got := ops(true, "project", "exec-policy", "missing"); !strings.Contains(got, "policy request: 404 Not Found: Project not found") {
+			t.Fatal(got)
+		}
+		if err := store.CreateBridgePairing("hash", model.BridgePairing{Name: "Test", AllowedMode: "runner"}); err != nil {
+			t.Fatal(err)
+		}
+		id, err := store.RedeemBridgePairing("hash", "runner", "key")
+		if err != nil {
+			t.Fatal(err)
+		}
+		base := []string{"bridge", "configure", id}
+		ops(false, append(base, "--allow-unrestricted", "--max-turns", "3", "--project-allowlist", "a,b", "--project-allowlist", "c")...)
+		var b model.AgentBridge
+		if err = json.Unmarshal([]byte(ops(false, append(base, "--json")...)), &b); err != nil || !b.Policy.AllowUnrestricted || !slices.Equal(b.Policy.ProjectAllowlist, []string{"a", "b", "c"}) {
+			t.Fatal(b.Policy, err)
+		}
+		ops(false, append(base, "--allow-unrestricted=false", "--project-allowlist=")...)
+		got, err := store.GetBridge(id)
+		if err != nil || got.Policy.AllowUnrestricted || len(got.Policy.ProjectAllowlist) != 0 || got.Policy.MaxTurns != 3 {
+			t.Fatal(got, err)
+		}
+		ops(true, append(base, "--max-turns=-1")...)
+	})
 
 	t.Run("exec policy", func(t *testing.T) {
 		b, err := store.CreateChannelBinding(model.ChannelBinding{ProjectID: p.ID, ThreadID: coord.ID, AdapterID: "mock", ConversationID: "room", ConversationKind: "group"}, false)

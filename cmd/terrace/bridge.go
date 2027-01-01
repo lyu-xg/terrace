@@ -212,7 +212,9 @@ func bridgeDrivers(ctx context.Context, cfg *config.Config, bins map[string]stri
 		}
 		v, _ := probe("--version")
 		cap := model.BridgeDriverCapability{Name: name, Version: string(cliVersion.Find(v)), Efforts: config.SupportedEfforts(name), Models: []string{}}
-		for _, m := range cfg.ListedModels(name) {
+		models := cfg.ListedModels(name)
+		cap.EffortModels = config.BridgeEffortModels(models)
+		for _, m := range models {
 			if m.ID != "" {
 				cap.Models = append(cap.Models, m.ID)
 			}

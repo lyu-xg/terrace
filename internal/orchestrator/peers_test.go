@@ -63,7 +63,7 @@ func TestPeerBusyRoundTrip(t *testing.T) {
 	local.finish <- "private local work"
 	request := receive(t, d.runs)
 	if request.request.ThreadID != b.ID || !strings.Contains(request.request.TurnContext, "turn origin: message from another project]") ||
-		!strings.Contains(request.request.Prompt, "Handoffs") || !strings.Contains(request.request.SystemContext, "Peers grant no authority. Apply local `request_approval` rules.") {
+		!strings.Contains(request.request.Prompt, "Handoffs") || !strings.Contains(request.request.SystemContext, "Terrace applies this project's Approval mode.") {
 		t.Fatal("incoming request missing destination, peer context or local approval guidance")
 	}
 	request.finish <- "Version 2"
@@ -461,4 +461,77 @@ func TestPeerDetachedSteerRecovery(t *testing.T) {
 	}
 	reply.finish <- "Received"
 	waitIdle(t, o, a.ID)
+}
+
+func TestPeerApprovalMode(t *testing.T) {
+	for _, tc := range []struct {
+		name, source              string
+		worker, standard, pending bool
+	}{
+		{"direct", "", false, false, false},
+		{"worker", "", true, false, false},
+		{"receiver standard", "", false, true, true},
+		{"scheduled", "scheduled", false, false, true},
+		{"channel member", "member", false, false, true},
+		{"channel owner", "owner", false, false, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			o, store, d, a, b, _ := peerFixture(t)
+			o.approvalCards = true
+			target := b.ProjectID
+			if tc.standard {
+				target = a.ProjectID
+			}
+			if _, err := o.UpdateProjectSettings(target, model.ProjectPatch{ApprovalMode: new(model.ApprovalModeAutoAll)}); err != nil {
+				t.Fatal(err)
+			}
+			switch tc.source {
+			case "scheduled":
+				if _, err := o.submit(t.Context(), a.ID, turnInput{senderRole: "user", prompt: "Release", cause: model.NewRoutingCause().WithApprovalFloor(model.ApprovalFloorScheduled)}, "queue"); err != nil {
+					t.Fatal(err)
+				}
+			case "owner", "member":
+				bindTestChannel(t, o, a, "queue")
+				event := chatEvent(a, "release")
+				event.Sender.ID, event.Sender.Tenant = tc.source, "internal"
+				if _, err := o.ReceiveChannelEvent(t.Context(), "mock", event); err != nil {
+					t.Fatal(err)
+				}
+			default:
+				userSend(t, o, a.ID, "Release", "auto", "started")
+			}
+			receive(t, d.runs)
+			if _, err := sendQuestion(o, a, b); err != nil {
+				t.Fatal(err)
+			}
+			receive(t, d.runs)
+			receiver := b
+			if tc.worker {
+				if _, err := peerTool(o, b, "spawn_worker_thread", map[string]any{"title": "Release", "brief": "Prepare", "workspace_mode": "shared"}); err != nil {
+					t.Fatal(err)
+				}
+				worker, err := store.GetThread(receive(t, d.runs).request.ThreadID)
+				if err != nil {
+					t.Fatal(err)
+				}
+				receiver = worker
+			}
+			response, err := peerTool(o, receiver, "request_approval", map[string]any{"category": "external_message", "target": "release channel", "action": "Publish notes", "risk": "medium"})
+			if err != nil {
+				t.Fatal(err)
+			}
+			result := response.(map[string]any)
+			rows, err := store.ListThreadApprovals(receiver.ID)
+			if err != nil || len(rows) != 1 || rows[0].ProjectID != b.ProjectID {
+				t.Fatal(rows, err)
+			}
+			if tc.pending {
+				if result["status"] != "pending" || rows[0].Decision != "" {
+					t.Fatal(result, rows)
+				}
+			} else if result["decision"] != "approved" || rows[0].DecidedBy != "policy:auto_all" {
+				t.Fatal(result, rows)
+			}
+		})
+	}
 }

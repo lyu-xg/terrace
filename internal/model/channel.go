@@ -327,14 +327,16 @@ type ChannelInventory struct {
 }
 
 type AutoBindPolicy struct {
-	TemplateProject string   `json:"template_project"`
-	Name            string   `json:"name"`
-	OwnerIDs        []string `json:"owner_ids"`
-	TenantKeys      []string `json:"tenant_keys"`
-	HourlyLimit     int      `json:"hourly_limit"`
-	ResetSession    bool     `json:"reset_session"`
-	TopicMode       string   `json:"topic_mode,omitempty"`
-	RunningMode     string   `json:"running_mode,omitempty"`
+	OutboundMode    string           `json:"outbound_mode"`
+	ExecPolicy      *ExecutionPolicy `json:"exec_policy"`
+	TemplateProject string           `json:"template_project"`
+	Name            string           `json:"name"`
+	OwnerIDs        []string         `json:"owner_ids"`
+	TenantKeys      []string         `json:"tenant_keys"`
+	HourlyLimit     int              `json:"hourly_limit"`
+	ResetSession    bool             `json:"reset_session"`
+	TopicMode       string           `json:"topic_mode,omitempty"`
+	RunningMode     string           `json:"running_mode,omitempty"`
 }
 
 type AdapterDiscovery struct {

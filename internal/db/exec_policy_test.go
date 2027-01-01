@@ -24,7 +24,7 @@ func TestExecPolicyUpgradeFrom55(t *testing.T) {
 	equal(t, v, 55)
 	check(t, d.migrate())
 	check(t, d.conn.QueryRow("SELECT max(version) FROM schema_migrations").Scan(&v))
-	equal(t, v, outboundModeVersion)
+	equal(t, v, autoBindPolicyVersion)
 	p, err := d.GetProject(b.ProjectID)
 	check(t, err)
 	got, err := d.GetChannelBinding(b.ProjectID, b.ID)
@@ -198,7 +198,7 @@ func TestTurnIdentityPolicyStorage(t *testing.T) {
 	d, b, _ := channelFixture(t)
 	var version int
 	check(t, d.conn.QueryRow("SELECT max(version) FROM schema_migrations").Scan(&version))
-	equal(t, version, 57)
+	equal(t, version, autoBindPolicyVersion)
 	a := &model.ExecutionPolicy{TurnIdentityAudience: "project"}
 	_, err := d.UpdateProject(b.ProjectID, model.ProjectPatch{ExecPolicy: a})
 	check(t, err)

@@ -165,9 +165,16 @@ func (d *Database) DraftFederationMessage(e model.FederationExchange, sourceID s
 		allow := (l.ReplyPolicy == "auto_allow_all" || reply && l.ReplyPolicy == "auto_allow_replies") &&
 			(cause == nil || cause.ApprovalFloor == "")
 		if !allow && !cause.SuppressesAutoApproval() {
-			allow, err = federationRule(tx, *l)
-			if err != nil {
+			var mode string
+			if err := tx.QueryRow("SELECT approval_mode FROM projects WHERE id=?", l.ProjectID).Scan(&mode); err != nil {
 				return result, err
+			}
+			allow = model.ApprovalModeCovers(mode, "external_message")
+			if !allow {
+				allow, err = federationRule(tx, *l)
+				if err != nil {
+					return result, err
+				}
 			}
 		}
 		if allow {

@@ -224,7 +224,11 @@ Use `--running-mode queue|steer` to control messages that arrive during a turn. 
 
 In legacy mode, when the driver accepts a follow-up mid-turn, Terrace can queue visible text from the previous direct chat message if its automatic reply was still enabled. The new message gets its own automatic reply even if the previous segment was internal, used `channel_no_reply` or sent a message with `channel_send`. The five-send limit applies across all segments. If steering requires a restart, Terrace also checks that no tool was running and the turn had not failed. Stopping or resolving a turn still suppresses its reply.
 
-New bindings use the policy's topic and running modes whether Terrace creates or reuses a project. Changing the policy leaves existing bindings unchanged.
+Schema 58 adds `--outbound-mode default|explicit` and `--exec-policy JSON` (or `@path`) to `autobind set`. The operator API and `autobind show` expose `outbound_mode` and `exec_policy`. The default maps to the binding's `legacy` automatic delivery mode.
+
+For local commands on an isolated agy runner, use OS isolation first. Enable `--allow-unrestricted` on the runner and in `terrace ops bridge configure BRIDGE_ID`. Set `unrestricted: true` in the execution policy only within that isolation. Server restrictions and mandatory safety floors still apply.
+
+New bindings use the policy's execution, outbound, topic and running modes whether Terrace creates or reuses a project. Changing the policy leaves existing bindings unchanged.
 
 Use `--topic-mode shared|per_topic|on_reply` to select topic routing. On the operator socket, `PUT /api/channel-autobind/{adapter}` accepts `topic_mode` and `running_mode`. Omitted values default to `shared` and `queue`, respectively. Schema 51 adds `channel_autobind_policies.topic_mode` and sets it to `shared` for existing policies. Schema 45 supplied the `queue` default for `running_mode`. `GET` returns both fields under `policy`. The `autobind show` command prints them at the top level.
 

@@ -432,3 +432,48 @@ func TestFederationOutboundApprovalFloor(t *testing.T) {
 		}
 	}
 }
+
+func TestFederationAutoAll(t *testing.T) {
+	for _, kind := range []string{"ask", "notify", "reply"} {
+		for _, source := range []string{"clean", "scheduled", "untrusted", "read_only"} {
+			t.Run(kind+"/"+source, func(t *testing.T) {
+				d := openTestDB(t)
+				_, l := federationFixture(t, d, "remote")
+				_, err := d.UpdateProject(l.ProjectID, model.ProjectPatch{ApprovalMode: new(model.ApprovalModeAutoAll)})
+				check(t, err)
+				e := fedExchange(l, "")
+				e.Kind = kind
+				queued, pending := "queued_outbound", "awaiting_approval"
+				cause := model.NewRoutingCause()
+				if kind == "reply" {
+					l.InboundMode = "trusted"
+					check(t, d.UpdateFederationLink(*l))
+					input := queueFederationInput(t, d, l, "inbound", "ask")
+					received, err := d.CreateMessage(*input, []string{input.ID})
+					check(t, err)
+					cause = received.Cause
+					e.ID = "inbound"
+					queued, pending = "reply_queued_outbound", "awaiting_reply_approval"
+				}
+				switch source {
+				case "scheduled":
+					cause = cause.WithApprovalFloor(model.ApprovalFloorScheduled)
+				case "untrusted", "read_only":
+					cause = cause.WithExternalOrigin("remote")
+					cause.ExternalReadOnly = source == "read_only"
+					cause.ExternalTrusted = cause.ExternalReadOnly
+				}
+				msg, err := d.CreateMessage(model.Message{ThreadID: l.ThreadID, Role: "assistant", Cause: cause}, nil)
+				check(t, err)
+				draft, err := d.DraftFederationMessage(e, msg.ID, nil, true)
+				check(t, err)
+				if source == "clean" {
+					equal(t, draft.Exchange.State, queued)
+				} else {
+					equal(t, draft.Exchange.State, pending)
+				}
+				equal(t, draft.Approval == nil, source == "clean")
+			})
+		}
+	}
+}

@@ -182,7 +182,7 @@ func TestFederationStartup(t *testing.T) {
 }
 
 func TestDisabledDriverServeCatalog(t *testing.T) {
-	for _, key := range []string{"BRIDGE_LISTEN", "BRIDGE_SOCKET", "ORIGIN", "FEDERATION_ENABLED", "DETACHED_TURNS", "STATIC_DIR", "UNIX_SOCKET"} {
+	for _, key := range []string{"BRIDGE_LISTEN", "BRIDGE_SOCKET", "ORIGIN", "FEDERATION_ENABLED", "DETACHED_TURNS", "STATIC_DIR", "UNIX_SOCKET", "PATH_ALIASES"} {
 		t.Setenv("TERRACE_"+key, "")
 	}
 	t.Setenv("HOME", t.TempDir())
@@ -240,6 +240,27 @@ func TestDisableDriverStartup(t *testing.T) {
 	for _, args := range [][]string{{"serve", "unexpected"}, {"exec", "--help"}} {
 		if err := run(args); err == nil || !strings.Contains(err.Error(), "invalid disabled driver") {
 			t.Fatalf("%v: %v", args, err)
+		}
+	}
+}
+
+func TestPathAliasesStartupValidation(t *testing.T) {
+	t.Setenv("TERRACE_DISABLE_DRIVERS", "")
+	t.Setenv("TERRACE_PATH_ALIASES", "/legacy/home=/current/home, /legacy/home/sub=/current/sub")
+	cfg := config.LoadSettings()
+	err := serveWithOverrides(t.Context(), []string{"unexpected"}, &serveOverrides{Config: cfg})
+	if err == nil || !strings.Contains(err.Error(), "unexpected argument") {
+		t.Fatalf("valid path aliases should pass validation before arg check, got: %v", err)
+	}
+	if len(cfg.PathAliases) != 2 || cfg.PathAliases[0].From != "/legacy/home/sub" {
+		t.Fatalf("unexpected parsed aliases: %+v", cfg.PathAliases)
+	}
+
+	for _, raw := range []string{"/a=/b,", "/=/new", "relative=/abs", "/same=/same", "/dup=/one,/dup/=/two"} {
+		t.Setenv("TERRACE_PATH_ALIASES", raw)
+		err := run([]string{"serve", "unexpected"})
+		if err == nil || !strings.Contains(err.Error(), "TERRACE_PATH_ALIASES") {
+			t.Fatalf("serve accepted invalid TERRACE_PATH_ALIASES %q: %v", raw, err)
 		}
 	}
 }

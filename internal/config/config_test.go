@@ -21,7 +21,7 @@ func isolatedEnv(t *testing.T) string {
 	t.Setenv("CODEX_HOME", "")
 	t.Setenv("PATH", t.TempDir())
 	for _, key := range []string{
-		"DATA_DIR", "STATIC_DIR", "UNIX_SOCKET", "SCAN_ROOT", "FILE_SCOPE", "UNRESTRICTED_AGENTS",
+		"DATA_DIR", "STATIC_DIR", "UNIX_SOCKET", "SCAN_ROOT", "FILE_SCOPE", "PATH_ALIASES", "UNRESTRICTED_AGENTS",
 		"REQUIRE_SSO", "AUTH_USER_HEADER", "AUTH_SUB_HEADER", "ORIGIN",
 		"ALLOW_LOCAL_SSO", "TRUSTED_PROXIES", "DISABLE_DRIVERS",
 	} {
@@ -1755,5 +1755,108 @@ func TestDisabledDrivers(t *testing.T) {
 	other.catalogService().pi.models = []ModelOption{{ID: "provider/claude-example"}}
 	if err := other.ValidateWorkerModel("pi", "provider/claude-example"); err != nil {
 		t.Fatal(err)
+	}
+}
+
+func TestPathAliases(t *testing.T) {
+	home := isolatedEnv(t)
+
+	// Empty env var leaves aliases unset and valid.
+	cfg := LoadSettings()
+	if len(cfg.PathAliases) != 0 || cfg.ValidatePathAliases() != nil {
+		t.Fatalf("unexpected default path aliases: %+v, err=%v", cfg.PathAliases, cfg.ValidatePathAliases())
+	}
+
+	// Valid entries are trimmed, ~-expanded, cleaned, and sorted longest-prefix first with deterministic ties.
+	t.Setenv("TERRACE_PATH_ALIASES", " /legacy/home/ = ~/current/ , /legacy/home/sub = /alt/sub/dir , /legacy/beta = /target/b , /legacy/alfa = /target/a=1 ")
+	cfg = LoadSettings()
+	if err := cfg.ValidatePathAliases(); err != nil {
+		t.Fatalf("unexpected validation error: %v", err)
+	}
+	want := []PathAlias{
+		{From: "/legacy/home/sub", To: "/alt/sub/dir"},
+		{From: "/legacy/alfa", To: "/target/a=1"},
+		{From: "/legacy/beta", To: "/target/b"},
+		{From: "/legacy/home", To: filepath.Join(home, "current")},
+	}
+	if !reflect.DeepEqual(cfg.PathAliases, want) {
+		t.Fatalf("PathAliases = %+v, want %+v", cfg.PathAliases, want)
+	}
+
+	// Leading "~" in source expands to home too.
+	t.Setenv("TERRACE_PATH_ALIASES", "~/old=/new/home")
+	cfg = LoadSettings()
+	if err := cfg.ValidatePathAliases(); err != nil {
+		t.Fatalf("unexpected ~ source validation error: %v", err)
+	}
+	wantHomeSrc := []PathAlias{{From: filepath.Join(home, "old"), To: "/new/home"}}
+	if !reflect.DeepEqual(cfg.PathAliases, wantHomeSrc) {
+		t.Fatalf("PathAliases = %+v, want %+v", cfg.PathAliases, wantHomeSrc)
+	}
+
+	// Invalid entries fail validation and leave PathAliases empty.
+	invalid := []string{
+		"   ",
+		"/a=/b,",
+		",/a=/b",
+		"/a=/b,,/c=/d",
+		"/a",
+		"=/b",
+		"/a=",
+		"=",
+		"==",
+		"/a=   ",
+		"   =/b",
+		"/a==/b",
+		"relative=/abs",
+		"/abs=relative",
+		"/=/new",
+		"///=/new",
+		"/a/..=/new",
+		"/a=/a",
+		"/a/=/a",
+		"/a/b/..=/a",
+		"/a=/b,/a/=/c",
+		"/a/b=/c,/a/b/=/d",
+	}
+	for _, raw := range invalid {
+		t.Setenv("TERRACE_PATH_ALIASES", raw)
+		bad := LoadSettings()
+		if bad.ValidatePathAliases() == nil {
+			t.Fatalf("accepted invalid TERRACE_PATH_ALIASES %q", raw)
+		}
+		if len(bad.PathAliases) != 0 {
+			t.Fatalf("invalid TERRACE_PATH_ALIASES %q populated PathAliases: %+v", raw, bad.PathAliases)
+		}
+	}
+
+	// NUL bytes cannot be placed in POSIX env vars via setenv; test parser directly.
+	for _, raw := range []string{"/a\x00b=/c", "/a=/b\x00c"} {
+		bad := &Config{}
+		bad.setPathAliases(raw, home)
+		if bad.ValidatePathAliases() == nil || len(bad.PathAliases) != 0 {
+			t.Fatalf("accepted NUL byte in TERRACE_PATH_ALIASES %q", raw)
+		}
+	}
+
+	// Direct struct validation catches malformed entries too.
+	if (*Config)(nil).ValidatePathAliases() != nil {
+		t.Fatal("nil config should validate cleanly")
+	}
+	for _, aliases := range [][]PathAlias{
+		{{From: "", To: "/new"}},
+		{{From: "/old", To: ""}},
+		{{From: " /old", To: "/new"}},
+		{{From: "/old\x00", To: "/new"}},
+		{{From: "rel", To: "/new"}},
+		{{From: "/old", To: "rel"}},
+		{{From: "/", To: "/new"}},
+		{{From: "/same", To: "/same/"}},
+		{{From: "/dup", To: "/one"}, {From: "/dup/", To: "/two"}},
+	} {
+		direct := &Config{PathAliases: aliases}
+		if direct.ValidatePathAliases() == nil {
+			t.Fatalf("ValidatePathAliases accepted malformed struct %+v", aliases)
+		}
 	}
 }

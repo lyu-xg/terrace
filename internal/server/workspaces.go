@@ -242,7 +242,7 @@ func canonicalPath(path string) (string, error) {
 			return "", err
 		case info.Mode()&os.ModeSymlink != 0:
 			next, err = filepath.EvalSymlinks(next)
-			if errors.Is(err, os.ErrNotExist) {
+			if errors.Is(err, os.ErrNotExist) || errors.Is(err, unix.ENOTDIR) {
 				return "", errDanglingSymlink
 			}
 			if err != nil {

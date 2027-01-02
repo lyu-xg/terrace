@@ -274,6 +274,8 @@ Use `TERRACE_FILE_SCOPE` or `--file-scope` to select how much of the filesystem 
 | `home` | Project paths plus the workspace scan root (the user's home by default) and `/tmp` |
 | `host` | Paths accessible to the Terrace OS account |
 
+After moving a deployment to a new home directory or mount path, set `TERRACE_PATH_ALIASES` to comma-separated `from=to` absolute path prefix pairs (for example, `TERRACE_PATH_ALIASES=/old/home=/new/home`) so historical `file://` links still resolve on read-only file endpoints (`info`, `raw`, `list`). Existing paths always take precedence, the longest matching prefix wins, writes never use aliases, and mapped targets still pass `TERRACE_FILE_SCOPE` and private Chat isolation checks. Invalid entries prevent `terrace serve` from starting.
+
 ### Project repositories and worktrees
 
 Add repositories in **Project Settings → Repositories**. The default repository is the Coordinator's workspace and the fallback for new Workers. New directory bindings must be inside `TERRACE_SCAN_ROOT` under `workspace` scope. The `home` scope also permits `/tmp`. Non-Git directories support shared Workers.

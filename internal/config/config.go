@@ -2,6 +2,7 @@
 package config
 
 import (
+	"cmp"
 	"fmt"
 	"os"
 	"os/exec"
@@ -11,6 +12,13 @@ import (
 	"strings"
 	"sync"
 )
+
+// PathAlias maps an old absolute path prefix to a current one for read-only
+// fallback lookup on file endpoints.
+type PathAlias struct {
+	From string
+	To   string
+}
 
 type Config struct {
 	DataDir                    string
@@ -27,6 +35,8 @@ type Config struct {
 	BridgeListen, BridgeSocket string
 	WorkspaceScanRoot          string
 	FileScope                  string
+	PathAliases                []PathAlias
+	pathAliasErr               error
 
 	UnrestrictedAgents bool
 	RequireSSO         bool
@@ -109,6 +119,9 @@ func LoadSettings() *Config {
 	if raw := os.Getenv("TERRACE_DISABLE_DRIVERS"); raw != "" {
 		cfg.DisableDrivers(raw)
 	}
+	if raw := os.Getenv("TERRACE_PATH_ALIASES"); raw != "" {
+		cfg.setPathAliases(raw, home)
+	}
 	for _, proxy := range strings.Split(terraceEnv("TRUSTED_PROXIES", ""), ",") {
 		if proxy = strings.TrimSpace(proxy); proxy != "" {
 			cfg.TrustedProxies = append(cfg.TrustedProxies, proxy)
@@ -134,6 +147,100 @@ func (cfg *Config) ValidateDisabledDrivers() error {
 		if !slices.Contains(catalogDriverOrder, name) {
 			return fmt.Errorf("invalid disabled driver %q (expected one of %s)", name, strings.Join(catalogDriverOrder, ", "))
 		}
+	}
+	return nil
+}
+
+func (cfg *Config) setPathAliases(raw, home string) {
+	cfg.PathAliases = nil
+	cfg.pathAliasErr = nil
+	aliases, err := parsePathAliases(raw, home)
+	if err != nil {
+		cfg.pathAliasErr = err
+		return
+	}
+	cfg.PathAliases = aliases
+}
+
+func parsePathAliases(raw, home string) ([]PathAlias, error) {
+	var aliases []PathAlias
+	seen := make(map[string]struct{})
+	for _, entry := range strings.Split(raw, ",") {
+		trimmed := strings.TrimSpace(entry)
+		if trimmed == "" {
+			return nil, fmt.Errorf("invalid TERRACE_PATH_ALIASES: empty entry in %q", raw)
+		}
+		rawFrom, rawTo, ok := strings.Cut(trimmed, "=")
+		if !ok {
+			return nil, fmt.Errorf("invalid TERRACE_PATH_ALIASES entry %q: expected from=to", trimmed)
+		}
+		from := strings.TrimSpace(rawFrom)
+		to := strings.TrimSpace(rawTo)
+		if from == "" || to == "" {
+			return nil, fmt.Errorf("invalid TERRACE_PATH_ALIASES entry %q: both sides of '=' must be non-empty", trimmed)
+		}
+		if strings.ContainsRune(from, 0) || strings.ContainsRune(to, 0) {
+			return nil, fmt.Errorf("invalid TERRACE_PATH_ALIASES entry %q: path must not contain NUL bytes", trimmed)
+		}
+		from = expandHome(from, home)
+		to = expandHome(to, home)
+		if !filepath.IsAbs(from) || !filepath.IsAbs(to) {
+			return nil, fmt.Errorf("invalid TERRACE_PATH_ALIASES entry %q: paths must be absolute", trimmed)
+		}
+		from = filepath.Clean(from)
+		to = filepath.Clean(to)
+		if from == "/" {
+			return nil, fmt.Errorf("invalid TERRACE_PATH_ALIASES entry %q: cannot alias filesystem root", trimmed)
+		}
+		if from == to {
+			return nil, fmt.Errorf("invalid TERRACE_PATH_ALIASES entry %q: source and target paths must differ", trimmed)
+		}
+		if _, dup := seen[from]; dup {
+			return nil, fmt.Errorf("invalid TERRACE_PATH_ALIASES entry %q: duplicate source prefix %q", trimmed, from)
+		}
+		seen[from] = struct{}{}
+		aliases = append(aliases, PathAlias{From: from, To: to})
+	}
+	slices.SortFunc(aliases, func(a, b PathAlias) int {
+		if len(a.From) != len(b.From) {
+			return cmp.Compare(len(b.From), len(a.From))
+		}
+		return cmp.Compare(a.From, b.From)
+	})
+	return aliases, nil
+}
+
+// ValidatePathAliases reports any invalid TERRACE_PATH_ALIASES configuration.
+func (cfg *Config) ValidatePathAliases() error {
+	if cfg == nil {
+		return nil
+	}
+	if cfg.pathAliasErr != nil {
+		return cfg.pathAliasErr
+	}
+	seen := make(map[string]struct{}, len(cfg.PathAliases))
+	for _, alias := range cfg.PathAliases {
+		if alias.From == "" || alias.To == "" || strings.TrimSpace(alias.From) != alias.From || strings.TrimSpace(alias.To) != alias.To {
+			return fmt.Errorf("invalid TERRACE_PATH_ALIASES entry %q=%q: both paths must be non-empty", alias.From, alias.To)
+		}
+		if strings.ContainsRune(alias.From, 0) || strings.ContainsRune(alias.To, 0) {
+			return fmt.Errorf("invalid TERRACE_PATH_ALIASES entry %q=%q: path must not contain NUL bytes", alias.From, alias.To)
+		}
+		if !filepath.IsAbs(alias.From) || !filepath.IsAbs(alias.To) {
+			return fmt.Errorf("invalid TERRACE_PATH_ALIASES entry %q=%q: paths must be absolute", alias.From, alias.To)
+		}
+		from := filepath.Clean(alias.From)
+		to := filepath.Clean(alias.To)
+		if from == "/" {
+			return fmt.Errorf("invalid TERRACE_PATH_ALIASES entry %q=%q: cannot alias filesystem root", alias.From, alias.To)
+		}
+		if from == to {
+			return fmt.Errorf("invalid TERRACE_PATH_ALIASES entry %q=%q: source and target paths must differ", alias.From, alias.To)
+		}
+		if _, dup := seen[from]; dup {
+			return fmt.Errorf("invalid TERRACE_PATH_ALIASES entry %q=%q: duplicate source prefix %q", alias.From, alias.To, from)
+		}
+		seen[from] = struct{}{}
 	}
 	return nil
 }

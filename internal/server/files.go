@@ -22,6 +22,7 @@ import (
 	"strings"
 	"unicode/utf8"
 
+	"github.com/lyu-xg/terrace/internal/config"
 	"golang.org/x/sys/unix"
 )
 
@@ -43,7 +44,7 @@ type fileLocation struct {
 
 var lineAnchor = regexp.MustCompile(`(?i)^L?[0-9]+(?:-L?[0-9]+)?$`)
 
-func (s *Server) resolveFile(r *http.Request, raw, selectedThread string, forPreview bool) (fileLocation, error) {
+func (s *Server) resolveFile(r *http.Request, raw, selectedThread string, forPreview, allowAlias bool) (fileLocation, error) {
 	var location fileLocation
 	if strings.HasPrefix(selectedThread, "chat_") {
 		return location, notFound("Thread not found")
@@ -145,31 +146,60 @@ func (s *Server) resolveFile(r *http.Request, raw, selectedThread string, forPre
 		}
 		return joinUnclean(base, path), nil
 	}
+	isAbsInput := filepath.IsAbs(expandHome(path))
 	absolute, err := makeAbsolute(path)
 	if err != nil {
 		return location, err
 	}
+	canAlias := allowAlias && isAbsInput && len(s.cfg.PathAliases) > 0
 	if forPreview {
 		if name, fragment, ok := splitLineAnchor(path); ok {
-			if _, err := os.Lstat(absolute); errors.Is(err, os.ErrNotExist) {
-				location.anchor = fragment
-				absolute, err = makeAbsolute(name)
-				if err != nil {
-					return location, err
+			if _, err := os.Lstat(absolute); errors.Is(err, os.ErrNotExist) || (canAlias && errors.Is(err, unix.ENOTDIR)) {
+				nameAbs, nameErr := makeAbsolute(name)
+				if nameErr != nil {
+					return location, nameErr
+				}
+				aliasedLiteralExists := false
+				if canAlias {
+					if _, origNameErr := os.Lstat(nameAbs); errors.Is(origNameErr, os.ErrNotExist) || errors.Is(origNameErr, unix.ENOTDIR) {
+						if mapped, ok := mapPathAlias(s.cfg.PathAliases, absolute); ok {
+							if _, statErr := os.Lstat(mapped); !errors.Is(statErr, os.ErrNotExist) && !errors.Is(statErr, unix.ENOTDIR) {
+								aliasedLiteralExists = true
+							}
+						}
+					}
+				}
+				if !aliasedLiteralExists {
+					location.anchor = fragment
+					absolute = nameAbs
 				}
 			}
 		}
 	}
-	location.path, err = canonicalPath(absolute)
+	resolved, err := canonicalPath(absolute)
+	missingOriginal := false
 	if err != nil {
-		if errors.Is(err, errDanglingSymlink) || errors.Is(err, unix.ENOTDIR) {
-			return location, notFound("File not found")
+		if canAlias && errors.Is(err, unix.ENOTDIR) {
+			missingOriginal = true
+		} else {
+			return location, canonicalPathError(err)
 		}
-		if errors.Is(err, os.ErrPermission) {
-			return location, forbidden("Path is not accessible")
+	} else if canAlias {
+		if _, statErr := os.Lstat(resolved); errors.Is(statErr, os.ErrNotExist) {
+			missingOriginal = true
 		}
-		return location, badRequest("Invalid file path")
 	}
+	if missingOriginal {
+		if mapped, ok := mapPathAlias(s.cfg.PathAliases, absolute); ok {
+			resolved, err = canonicalPath(mapped)
+			if err != nil {
+				return location, canonicalPathError(err)
+			}
+		} else if err != nil {
+			return location, canonicalPathError(err)
+		}
+	}
+	location.path = resolved
 
 	// A host-wide file scope must not expose Chat's credentials or uploads
 	// through an unrelated workspace, even via a symlink.
@@ -199,6 +229,48 @@ func (s *Server) resolveFile(r *http.Request, raw, selectedThread string, forPre
 		}
 	}
 	return location, forbidden("Path is outside the allowed file scope")
+}
+
+func canonicalPathError(err error) error {
+	if errors.Is(err, errDanglingSymlink) || errors.Is(err, unix.ENOTDIR) {
+		return notFound("File not found")
+	}
+	if errors.Is(err, os.ErrPermission) {
+		return forbidden("Path is not accessible")
+	}
+	return badRequest("Invalid file path")
+}
+
+// mapPathAlias rewrites an absolute path using the longest matching directory
+// prefix alias. Inputs are cleaned first so ".." segments cannot bypass the
+// prefix boundary.
+func mapPathAlias(aliases []config.PathAlias, absolute string) (string, bool) {
+	clean := filepath.Clean(absolute)
+	if !filepath.IsAbs(clean) {
+		return "", false
+	}
+	var best config.PathAlias
+	matched := false
+	for _, alias := range aliases {
+		from := filepath.Clean(alias.From)
+		to := filepath.Clean(alias.To)
+		if !filepath.IsAbs(from) || !filepath.IsAbs(to) || from == "/" || from == to {
+			continue
+		}
+		if clean == from || strings.HasPrefix(clean, from+"/") {
+			if !matched || len(from) > len(best.From) || (len(from) == len(best.From) && from < best.From) {
+				best = config.PathAlias{From: from, To: to}
+				matched = true
+			}
+		}
+	}
+	if !matched {
+		return "", false
+	}
+	if clean == best.From {
+		return best.To, true
+	}
+	return filepath.Join(best.To, clean[len(best.From)+1:]), true
 }
 
 // Workspace roots grant access to their descendants. Resolve both sides,
@@ -280,7 +352,7 @@ type fileMetadata struct {
 
 func (s *Server) fileInfo(_ http.ResponseWriter, r *http.Request) (any, error) {
 	query := r.URL.Query()
-	location, err := s.resolveFile(r, query.Get("path"), query.Get("thread_id"), query.Get("literal") != "1")
+	location, err := s.resolveFile(r, query.Get("path"), query.Get("thread_id"), query.Get("literal") != "1", true)
 	if err != nil {
 		return nil, err
 	}
@@ -454,7 +526,7 @@ func (r contextReader) Read(p []byte) (int, error) {
 
 func (s *Server) fileRaw(w http.ResponseWriter, r *http.Request) (any, error) {
 	query := r.URL.Query()
-	location, err := s.resolveFile(r, query.Get("path"), query.Get("thread_id"), query.Get("literal") != "1")
+	location, err := s.resolveFile(r, query.Get("path"), query.Get("thread_id"), query.Get("literal") != "1", true)
 	if err != nil {
 		return nil, err
 	}
@@ -498,7 +570,7 @@ func (s *Server) writeFile(w http.ResponseWriter, r *http.Request) (any, error) 
 
 	s.fileMu.Lock()
 	defer s.fileMu.Unlock()
-	location, err := s.resolveFile(r, body.Path, body.ThreadID, false)
+	location, err := s.resolveFile(r, body.Path, body.ThreadID, false, false)
 	if err != nil {
 		return nil, err
 	}
@@ -625,7 +697,7 @@ func (s *Server) listFiles(_ http.ResponseWriter, r *http.Request) (any, error) 
 	if name == "" {
 		name = "."
 	}
-	location, err := s.resolveFile(r, name, query.Get("thread_id"), false)
+	location, err := s.resolveFile(r, name, query.Get("thread_id"), false, true)
 	if err != nil {
 		return nil, err
 	}
@@ -692,7 +764,7 @@ func (s *Server) listFiles(_ http.ResponseWriter, r *http.Request) (any, error) 
 	var parent *string
 	parentPath := filepath.Dir(location.path)
 	if parentPath != location.path {
-		if _, err := s.resolveFile(r, parentPath, query.Get("thread_id"), false); err == nil {
+		if _, err := s.resolveFile(r, parentPath, query.Get("thread_id"), false, false); err == nil {
 			parent = &parentPath
 		}
 	}

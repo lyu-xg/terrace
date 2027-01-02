@@ -233,6 +233,9 @@ func serveWithOverrides(ctx context.Context, args []string, overrides *serveOver
 	if err := cfg.ValidateDisabledDrivers(); err != nil {
 		return err
 	}
+	if err := cfg.ValidatePathAliases(); err != nil {
+		return err
+	}
 	if overrides == nil || overrides.Config == nil {
 		cfg.ResolveDriverBinaries(config.CatalogDriverOrder())
 	}

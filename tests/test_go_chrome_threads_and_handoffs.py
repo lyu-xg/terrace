@@ -814,6 +814,53 @@ class GoChromeThreadsAndHandoffsTest(go_chrome_harness.GoChromeTest):
         self.api(f"/api/threads/{peer}", "PATCH", {"handle": "notes"})
         return a, desk, peer
 
+    async def test_local_peer_answer_fold(self):
+        _, _, thread = self.create_channel_bound_peer()
+        await self.open(thread=thread)
+        result = await self.cdp.eval_js("""(async () => {
+            const { state, conversationPanes, i18n } = await import('./static/app/state.js');
+            const { renderMessageElement, peerDirectionSvg } = await import('./static/app/message-element.js');
+            const { approvalsByThread } = await import('./static/app/approvals.js');
+            const { choicesByThread } = await import('./static/app/choices.js');
+            const pane = conversationPanes.coordinator;
+            const thread = pane.activeThreadId;
+            const project = state.projects.find(p => p.id !== state.activeProjectId);
+            const peer = { kind: "reply", to: "Project A", state: "delivered",
+                project_id: project.id, thread_id: "thr_caller", message_id: "receipt" };
+            const m = { id: "answer", thread_id: thread, role: "assistant", status: "done",
+                author_label: "model", peer, content: "**Friday** ![chart](chart.png)",
+                worked_ms: 2400, work_trace: [{ kind: "thinking", text: "Checking" }],
+                dispatched_threads: [{ id: "thr_worker", title: "Check" }] };
+            const item = { id: "request", thread_id: thread, source_message_id: m.id, status: "pending" };
+            choicesByThread.set(thread, new Map([[item.id, { ...item, question: "When?", choice: {options: []} }]]));
+            approvalsByThread.set(thread, new Map([[item.id, { ...item, target: "Check" }]]));
+            const render = props => renderMessageElement(pane, {...m, ...props}, { threadRole: "coordinator" });
+            i18n.setLang("en");
+            const wrap = render({});
+            const fold = wrap.querySelector(".event-fold.peer-fold");
+            const body = fold.querySelector(".peer-body");
+            const collapsed = !fold.open && wrap.matches(".is-peer.is-peer-outbound");
+            fold.querySelector("summary").click();
+            const label = wrap.querySelector(".msg-author").textContent;
+            const ordinary = render({peer: null});
+            const streaming = render({status: "streaming"});
+            i18n.setLang("zh");
+            return {
+                label, zh: render({}).querySelector(".msg-author").textContent,
+                collapsed, outbound: peerDirectionSvg("peer_sent").includes(wrap.querySelector(".peer-dir-icon path").getAttribute("d")),
+                expanded: fold.open && wrap.classList.contains("is-peer-expanded"),
+                trace: !!body.querySelector(".work-trace"), dispatch: !!body.querySelector(".coord-dispatch-row"),
+                markdown: body.querySelector("strong")?.textContent,
+                local: body.innerHTML.includes("/projects/" + state.activeProjectId + "/files/raw"),
+                cards: !!wrap.querySelector(":scope > .choice-card") && !!wrap.querySelector(":scope > .approval-card"),
+                ordinary: !!ordinary.querySelector(":scope > .msg-bubble") && !ordinary.querySelector(".peer-fold"),
+                streaming: !streaming.querySelector(".peer-fold"),
+            };
+        })()""")
+        self.assertEqual(result, dict(label="Replied to Project A · Delivered", zh="回复 Project A · 已送达",
+                                     collapsed=True, outbound=True, expanded=True, trace=True, dispatch=True,
+                                     markdown="Friday", local=True, cards=True, ordinary=True, streaming=True))
+
     async def test_cross_project_ask_to_channel_bound_peer(self):
         sender, desk, peer = self.create_channel_bound_peer()
         question, answer = "Which release is ready?", "The Friday release is ready."
@@ -847,6 +894,11 @@ class GoChromeThreadsAndHandoffsTest(go_chrome_harness.GoChromeTest):
         self.assertFalse(await self.cdp.eval_js("!!document.querySelector('.role-assistant, .role-peer_request')"))
         await self.click(".role-peer_audit .peer-exchange-link")
         await self.wait(f"location.hash === '#thread/{peer}' && q('.role-peer_request.message-search-highlight')")
+        await self.wait("q('.role-assistant.is-peer-outbound .peer-fold')?.open === false")
+        await self.click(".role-assistant .peer-exchange-link")
+        await self.wait(f"""location.hash === '#thread/{sender}' &&
+            q('.role-peer_reply.message-search-highlight')?.dataset.msgId === '{receipt["id"]}' &&
+            q('.role-peer_reply .peer-fold')?.open""")
         status, raw = self.channel_request("GET", "/channel/v1/outbox")
         self.assertEqual(status, 200, raw)
         self.assertEqual(json.loads(raw)["items"], [])
@@ -1028,6 +1080,8 @@ class GoChromeThreadsAndHandoffsTest(go_chrome_harness.GoChromeTest):
                 await inspect("sender", ".role-peer_reply", "Reply from Release" if lang == "en" else "来自 Release 的回复")
                 await self.click(".role-peer_reply .peer-exchange-link", touch=device == "mobile")
                 await self.wait(f"location.hash === '#thread/{b}' && q('.role-assistant.message-search-highlight')")
+                await self.wait("q('.role-assistant.is-peer-outbound .peer-fold')?.open === true && "
+                                "q('.role-assistant .peer-body strong')?.checkVisibility()")
                 await inspect("receiver", ".role-peer_request", "Question from Planning" if lang == "en" else "来自 Planning 的提问")
                 await self.click(".role-peer_request .peer-exchange-link", touch=device == "mobile")
                 await self.wait(f"location.hash === '#thread/{a}' && q('.role-peer_sent.message-search-highlight')")

@@ -535,3 +535,76 @@ func TestPeerApprovalMode(t *testing.T) {
 		})
 	}
 }
+
+func TestPeerAnswerDone(t *testing.T) {
+	for _, mode := range []string{"standard", "reattached"} {
+		t.Run(mode, func(t *testing.T) {
+			o, store, d, a, b, _ := peerFixture(t)
+			events, stop := o.bus.Subscribe()
+			defer stop()
+			sent, err := store.SendPeerMessage(*a, model.PeerSend{To: b.ID, TargetID: b.ID, Body: "When?", Cause: model.NewRoutingCause()})
+			if err != nil {
+				t.Fatal(err)
+			}
+			if mode == "standard" {
+				o.mu.Lock()
+				err = o.recoverPeerDeliveriesLocked()
+				o.mu.Unlock()
+				if err != nil {
+					t.Fatal(err)
+				}
+				receive(t, d.runs).finish <- "Friday"
+			} else {
+				rows, err := store.PeerDeliveries(b.ID)
+				if err != nil || len(rows) != 1 {
+					t.Fatal(rows, err)
+				}
+				p := rows[0]
+				if err := store.StartPeerDelivery(p); err != nil {
+					t.Fatal(err)
+				}
+				manager, id, files := detachedFixtureFiles(t)
+				spool := `{"seq":1,"start":{"pid":1,"version":"fixture"}}
+{"seq":2,"event":{"type":"text_delta","data":{"delta":"Friday"}}}
+{"seq":3,"exit":{}}
+`
+				if err := os.WriteFile(files.SpoolPath(), []byte(spool), 0600); err != nil {
+					t.Fatal(err)
+				}
+				raw, err := json.Marshal(detachedState{Peer: &p, Cause: p.TurnCause(), Prompt: "When?", SenderRole: "peer_request"})
+				if err != nil {
+					t.Fatal(err)
+				}
+				record := model.DetachedTurn{MessageID: id, ThreadID: b.ID, ControlPath: files.ControlPath(), SpoolPath: files.SpoolPath(), State: string(raw)}
+				if _, _, err := store.CreateDetachedMessage(model.Message{ID: id, ThreadID: b.ID, Role: "assistant", Status: "streaming", Cause: p.TurnCause()}, record, nil, nil); err != nil {
+					t.Fatal(err)
+				}
+				o.mu.Lock()
+				o.runner = manager
+				err = o.reattachTurnLocked(record)
+				o.mu.Unlock()
+				if err != nil {
+					t.Fatal(err)
+				}
+			}
+			for {
+				event := receive(t, events)
+				if event.Type != "message.done" || event.Data["thread_id"] != b.ID {
+					continue
+				}
+				m := event.Data["message"].(model.Message)
+				ref := m.Peer
+				if ref == nil || ref.Kind != "reply" || ref.State != "delivered" || ref.ProjectID != a.ProjectID || ref.ThreadID != a.ID || ref.MessageID != sent[0].ID+"_reply" {
+					t.Fatalf("answer event: %+v", ref)
+				}
+				receipt, err := store.GetThreadMessage(a.ID, ref.MessageID)
+				if err != nil || receipt == nil || receipt.Peer.MessageID != m.ID || receipt.Content != "Friday" {
+					t.Fatalf("receipt: %+v %v", receipt, err)
+				}
+				break
+			}
+			receive(t, d.runs).finish <- "Thanks"
+			waitIdle(t, o, a.ID)
+		})
+	}
+}

@@ -113,4 +113,5 @@ type PeerCompletion struct {
 	LinkAnswer bool
 	Requeue    bool     // retry a steered leg, falling back to Body at the retry limit
 	Receipt    *Message // set by the store only after the result commits
+	AnswerPeer *PeerRef // local assistant link, set only after commit
 }

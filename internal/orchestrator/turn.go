@@ -1248,6 +1248,9 @@ func (o *Orchestrator) finishLocked(thread model.Thread, turn *activeTurn, strea
 		message.ChannelOrigin = f.Origin
 	}
 	if completion := patch.PeerCompletion; completion != nil {
+		if completion.AnswerPeer != nil {
+			message.Peer = completion.AnswerPeer
+		}
 		logTurnError(thread.ID, "deliver project reply", o.notifyPeerReplyLocked(completion.Receipt))
 	}
 	fresh, err := o.store.GetThread(thread.ID)

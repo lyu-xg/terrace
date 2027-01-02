@@ -662,6 +662,7 @@ func (d *Database) UpdateMessage(messageID string, patch model.MessagePatch) err
 		return fields.apply(d.conn, "messages", messageID)
 	}
 	var receipt *model.Message
+	var answerPeer *model.PeerRef
 	var origin *model.ChannelOrigin
 	_, err = transaction(d.conn, func(tx *sql.Tx) (struct{}, error) {
 		if err := fields.apply(tx, "messages", messageID); err != nil {
@@ -733,6 +734,9 @@ func (d *Database) UpdateMessage(messageID string, patch model.MessagePatch) err
 				receipt, err = requeueSteeredPeer(tx, completion.Delivery, completion.Body)
 			} else {
 				receipt, err = finishPeerDelivery(tx, completion.Delivery, completion.Body, answerID)
+				if err == nil {
+					answerPeer, err = linkPeerAnswer(tx, answerID, receipt)
+				}
 			}
 			if err != nil {
 				return struct{}{}, err
@@ -748,6 +752,7 @@ func (d *Database) UpdateMessage(messageID string, patch model.MessagePatch) err
 	}
 	if err == nil && patch.PeerCompletion != nil {
 		patch.PeerCompletion.Receipt = receipt
+		patch.PeerCompletion.AnswerPeer = answerPeer
 	}
 	return err
 }

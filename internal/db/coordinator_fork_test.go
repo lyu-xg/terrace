@@ -34,7 +34,7 @@ func TestCoordinatorForkTranscript(t *testing.T) {
 	}
 	add(model.Message{Role: "assistant", Status: "interrupted", Content: "*[Turn stopped by user]*"})
 	answer := add(model.Message{Role: "assistant", Content: "answer", AuthorLabel: "Test",
-		Usage: map[string]any{"input_tokens": 50}, WorkedMS: 123, PeerOrigin: &first.ID, Peer: &model.PeerRef{Kind: "ask"},
+		Usage: map[string]any{"input_tokens": 50}, WorkedMS: 123, PeerOrigin: &first.ID, Peer: &model.PeerRef{Kind: "reply", State: "delivered", MessageID: "receipt"},
 		ReplyTo: &model.ReplyRef{MessageID: first.ID, BlockIndex: pointer(2), Excerpt: "snippet"}})
 	followUp := add(model.Message{Role: "user", Content: "follow up", ReplyTo: &model.ReplyRef{MessageID: hidden.ID}})
 	stream := add(model.Message{Role: "assistant", Status: "streaming", Content: "partial"})

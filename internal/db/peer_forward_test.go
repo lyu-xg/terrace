@@ -92,6 +92,8 @@ func TestForwardReplyCauseAuditAndDeletion(t *testing.T) {
 	equal(t, completion.Receipt.Peer.ThreadID, c.ID)
 	equal(t, completion.Receipt.Peer.MessageID, answer.ID)
 	equal(t, completion.Receipt.AuthorLabel, result.Hop.To)
+	equal(t, completion.AnswerPeer.From, result.Hop.To)
+	equal(t, completion.AnswerPeer.To, msgs[0].Peer.From)
 	equal(t, completion.Receipt.ReplyTo.MessageID, msgs[0].ID)
 	queue, err := d.ListQueuedTurns(a.ID)
 	check(t, err)

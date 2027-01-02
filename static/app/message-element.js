@@ -64,7 +64,7 @@ import { preview } from "./boot.js";
   }
 
   function peerDirectionSvg(role, forwardedHere = false) {
-    if (role === "peer_sent") return PEER_OUTBOUND_SVG;
+    if (role === "peer_sent" || role === "assistant") return PEER_OUTBOUND_SVG;
     if (role === "peer_audit" || forwardedHere) return PEER_FORWARD_SVG;
     return PEER_INBOUND_SVG;
   }
@@ -119,13 +119,14 @@ import { preview } from "./boot.js";
     return attWrap;
   }
 
-  function renderPeerMessage(pane, wrap, m, { threadLookup, mediaContext, cacheable, searchTarget }) {
+  function renderPeerMessage(pane, wrap, m, ctx, { threadLookup, mediaContext, cacheable, searchTarget }) {
     if (searchTarget && !pane.messageSearch.aborted && !pane.messageSearch.peerRevealed) {
       state.openPeerMessages.add(m.id);
       pane.messageSearch.peerRevealed = true;
     }
     wrap.classList.add("is-peer");
-    if (m.role === "peer_sent") wrap.classList.add("is-peer-outbound");
+    const answer = m.role === "assistant";
+    if (answer || m.role === "peer_sent") wrap.classList.add("is-peer-outbound");
     else if (m.role === "peer_audit") wrap.classList.add("is-peer-audit");
     else wrap.classList.add("is-peer-inbound");
     const counterpartId = peerCounterpartProjectId(m);
@@ -134,12 +135,14 @@ import { preview } from "./boot.js";
 
     const notify = m.peer.kind === "notify";
     const key = {
+      assistant: "msg.peerReplied",
       peer_sent: notify ? "msg.peerNotifySent" : "msg.peerSent",
       peer_request: "msg.peerRequest", peer_reply: "msg.peerReply", peer_notify: "msg.peerNotify",
       peer_audit: notify ? "msg.peerAuditNotify" : "msg.peerAuditAsk",
     }[m.role];
-    let authorText = tr(key, { name: m.author_label, from: m.peer.from, to: m.peer.to });
-    if (m.role === "peer_sent" && (notify || m.peer.state === "rejected")) {
+    const name = answer ? m.peer.to || m.author_label : m.author_label;
+    let authorText = tr(key, { name, from: m.peer.from, to: m.peer.to });
+    if (answer || (m.role === "peer_sent" && (notify || m.peer.state === "rejected"))) {
       const stateKey = { queued: "msg.peerQueued", delivered: "msg.peerDelivered", failed: "msg.peerFailed", rejected: "msg.peerRejected" }[m.peer.state];
       if (stateKey) authorText += " · " + tr(stateKey);
       if (m.peer.reason) authorText += " (" + m.peer.reason + ")";
@@ -234,6 +237,12 @@ import { preview } from "./boot.js";
       body.appendChild(notice);
     }
 
+    const coordinator = answer && ctx.threadRole === "coordinator";
+    if (answer) {
+      const activity = buildActivityElement(pane, m, threadLookup, ctx.activityOpen, { hideDispatchStrip: coordinator });
+      if (activity) body.appendChild(activity);
+    }
+
     for (const hop of hops) {
       if (!hop.note) continue;
       const note = document.createElement("p");
@@ -262,6 +271,14 @@ import { preview } from "./boot.js";
         partitionBlocks: false,
       });
       body.appendChild(bubble);
+    }
+
+    if (coordinator) {
+      const threads = extractDispatchedThreads(m, threadLookup, pane.activeThreadId);
+      if (threads.length) {
+        const rows = buildCoordDispatchRows(threads, threadLookup);
+        if (rows) body.appendChild(rows);
+      }
     }
 
     const hoverChrome = buildMessageHoverChrome(pane, m, { hasBlocks: false, isUser: false });
@@ -417,7 +434,7 @@ import { preview } from "./boot.js";
     const wrap = document.createElement("div");
     const chat = isChatThreadId(pane.activeThreadId);
     const threadLookup = chat ? new Map() : ctx.threadLookup || getThreadLookup();
-    const mediaContext = !chat && m.peer && m.role !== "peer_sent"
+    const mediaContext = !chat && m.peer && m.role !== "peer_sent" && m.role !== "assistant"
       ? { projectId: m.peer.project_id, threadId: m.peer.thread_id }
       : { projectId: chat ? null : state.activeProjectId, threadId: pane.activeThreadId };
     const cacheable = m.status !== "streaming";
@@ -518,8 +535,8 @@ import { preview } from "./boot.js";
     }
 
     // 4. Cross-project peer exchanges -> compact .event-fold.peer-fold (or 1-line .peer-audit-bar)
-    if (m.peer) {
-      return renderPeerMessage(pane, wrap, m, { threadLookup, mediaContext, cacheable, searchTarget });
+    if (m.peer && (m.role !== "assistant" || (m.peer.kind === "reply" && m.status !== "streaming"))) {
+      return renderPeerMessage(pane, wrap, m, ctx, { threadLookup, mediaContext, cacheable, searchTarget });
     }
 
     // 5. Standard User / Assistant / System messages (with tool calls neatly collapsed into 1 line)

@@ -2424,6 +2424,7 @@ svg.ico.peer-jump-ico {
   line-height: 1.5;
 }
 
+.msg-wrap.is-peer .peer-body > .msg-bubble,
 .msg-wrap.is-peer .msg-bubble {
   font-size: var(--fs-peer);
   line-height: 1.6;

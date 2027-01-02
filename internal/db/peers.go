@@ -352,6 +352,9 @@ func finishPeerDelivery(tx *sql.Tx, p model.PeerDelivery, body, answerID string)
 	if sent == nil || sent.Peer == nil {
 		return nil, errors.New("missing peer message receipt")
 	}
+	if answerID != "" && sent.Peer.ThreadID != p.Receiver {
+		return nil, errors.New("peer answer receiver does not match the sent message")
+	}
 	state := "answered"
 	if answerID == "" {
 		state = "failed"
@@ -401,4 +404,31 @@ func finishPeerDelivery(tx *sql.Tx, p model.PeerDelivery, body, answerID string)
 		_, err = tx.Exec("DELETE FROM peer_exchanges WHERE "+peerLegPredicate, p.ID, p.Receiver, p.RequestID, p.Generation, replyID)
 	}
 	return receipt, err
+}
+
+// Link the answer to the actual receipt, which may belong to a waiting parent
+// after the last child consultation. The sent labels include any forwarding.
+func linkPeerAnswer(tx *sql.Tx, answerID string, receipt *model.Message) (*model.PeerRef, error) {
+	if answerID == "" || receipt == nil || receipt.Role != "peer_reply" {
+		return nil, nil
+	}
+	ref := &model.PeerRef{
+		Kind: "reply", State: "delivered", From: receipt.Peer.To, To: receipt.Peer.From,
+		ThreadID: receipt.ThreadID, MessageID: receipt.ID,
+	}
+	if err := tx.QueryRow("SELECT project_id FROM threads WHERE id=?", ref.ThreadID).Scan(&ref.ProjectID); err != nil {
+		return nil, err
+	}
+	raw, err := json.Marshal(ref)
+	if err != nil {
+		return nil, err
+	}
+	changed, err := affected(tx.Exec(`UPDATE messages SET peer_json=?
+		WHERE id=? AND thread_id=? AND role='assistant'
+		AND json_extract(nullif(channel_origin_json,''),'$.outbound') IS NULL`,
+		string(raw), answerID, receipt.Peer.ThreadID))
+	if err != nil || !changed {
+		return nil, err
+	}
+	return ref, nil
 }

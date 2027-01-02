@@ -4,6 +4,16 @@ This changelog follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) 
 
 ## [Unreleased]
 
+## [1.5.21] - 2027-01-03
+
+### Added
+
+- **Opt-in read-only `TERRACE_PATH_ALIASES` fallback**: Support comma-separated `from=to` absolute path prefix aliases with fail-fast startup validation and longest-prefix matching for read-only file endpoints (`info`, `raw`, `list`) when historical links point to missing pre-migration paths, preserving literal `#L` filename symmetry, write isolation (`PUT /files/content` never aliases), symlink safety, `privateChatPath` protection, and `TERRACE_FILE_SCOPE` boundaries (#248).
+
+### Fixed
+
+- **Fold local cross-project replies into outbound peer bar**: Atomically link the answering Coordinator's local `assistant` reply to the caller's `peer_reply` receipt inside `finishPeerDelivery` (single-hop, multi-hop synthesis, and detached completions; zero DB migration) and propagate it on `message.done`, rendering local peer replies collapsed in the outbound peer exchange bar with jump links while preserving full thinking/tool traces, dispatched workers, local media links, and approvals/choices when expanded (#249).
+
 ## [1.5.20] - 2027-01-02
 
 ### Fixed
